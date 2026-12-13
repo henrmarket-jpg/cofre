@@ -1271,7 +1271,7 @@ function markDirty() { setting('dirty', '1'); scheduleSync(3000); }
 const driveReady = () => !!(SESSION.user && setting('token'));
 function scheduleSync(ms = 3000) { clearTimeout(syncTimer); syncTimer = setTimeout(() => syncNow(true), ms); }
 async function scriptCall(action, payload = {}) {
-  const r = await fetch(SCRIPT_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ user: SESSION.user, token: setting('token'), action, ...payload }) });
+  const r = await fetch(SCRIPT_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ user: SESSION.user, token: setting('token'), disp: setting('disp') || undefined, action, ...payload }) });
   const j = await r.json();
   if (!j.ok) {
     if (/senha/.test(j.error || '')) { // senha trocada no script: pede de novo
@@ -1399,6 +1399,22 @@ function registerFail() {
   return n;
 }
 let loginUser = null;
+/* ---------- "Lembrar de mim": entra direto neste celular por 30 dias (renova a cada uso) ---------- */
+function lembrado(user) { try { const r = JSON.parse(gset('lembrar:' + user) || 'null'); return !!(r && r.exp > Date.now() && /^[0-9a-f]{64}$/.test(r.token)); } catch { return false; } }
+function kvDB() { return new Promise((res, rej) => { const r = indexedDB.open('cofre-chaves', 1); r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+async function kvSet(k, v) { const db = await kvDB(); return new Promise((res, rej) => { const t = db.transaction('k', 'readwrite'); t.objectStore('k').put(v, k); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
+async function kvGet(k) { const db = await kvDB(); return new Promise((res, rej) => { const q = db.transaction('k').objectStore('k').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
+async function kvDel(k) { const db = await kvDB(); return new Promise(res => { const t = db.transaction('k', 'readwrite'); t.objectStore('k').delete(k); t.oncomplete = res; t.onerror = res; }); }
+async function entrarLembrado(user) {
+  if (!user || !PROFILES[user] || !lembrado(user) || !localStorage.getItem('cofre:verifier:' + user)) return false;
+  try {
+    const r = JSON.parse(gset('lembrar:' + user));
+    gset('lembrar:' + user, JSON.stringify({ exp: Date.now() + 30 * 864e5, token: r.token }));
+    const k = await kvGet(user).catch(() => null); if (k) P.priv = k; // chave do casal guardada trancada pelo próprio navegador
+    await startSession(user, r.token, false);
+    return true;
+  } catch (e) { console.warn(e); return false; }
+}
 function showLogin(pre, msg) {
   loginUser = pre && PROFILES[pre] ? pre : null;
   const l = $('#lock');
@@ -1406,13 +1422,18 @@ function showLogin(pre, msg) {
     <div class="lock-art"></div>
     <h2>Quem está entrando?</h2>
     <div class="who">${Object.keys(PROFILES).map(u => `<button class="who-btn ${loginUser === u ? 'on' : ''}" data-action="who" data-u="${u}">${u}</button>`).join('')}</div>
-    <div class="pass-row"><input id="login-pass" type="password" placeholder="Senha" autocomplete="current-password" ${loginUser ? '' : 'disabled'}><button class="eye" data-action="toggle-pass" aria-label="Mostrar senha">👁</button></div>
-    <button class="btn full" data-action="login-go" ${loginUser ? '' : 'disabled'}>Entrar</button>
+    <form id="login-form" autocomplete="on">
+    <input type="text" name="username" autocomplete="username" value="${loginUser ? 'portal-' + loginUser.toLowerCase() : ''}" hidden readonly>
+    <div class="pass-row"><input id="login-pass" name="password" type="password" placeholder="Senha" autocomplete="current-password" ${loginUser ? '' : 'disabled'}><button type="button" class="eye" data-action="toggle-pass" aria-label="Mostrar senha">👁</button></div>
+    <label class="lembrar"><input type="checkbox" id="login-lembrar" ${gset('lembrarPadrao') === '0' ? '' : 'checked'}> Lembrar de mim neste celular</label>
+    <button type="submit" class="btn full" data-action="login-go" ${loginUser ? '' : 'disabled'}>Entrar</button>
+    </form>
     <p id="login-msg" class="muted small">${esc(msg || '')}</p>
   </div>`;
   l.classList.add('open');
   const i = $('#login-pass');
-  i.addEventListener('keydown', e => { if (e.key === 'Enter') loginSubmit(); });
+  $('#login-form').addEventListener('submit', e => { e.preventDefault(); });
+  i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); loginSubmit(); } });
   if (loginUser) setTimeout(() => i.focus(), 50);
 }
 function loginPick(u) { showLogin(u); }
@@ -1438,6 +1459,7 @@ async function loginSubmit() {
       catch { msg('Não consegui falar com o Google. Confira a internet.'); return; }
       ok = !!r.ok;
       if (r.bloqueado) { msg('Bloqueado no servidor por muitas tentativas erradas. Espere 15 minutos.'); return; }
+      if (ok && r.disp) localStorage.setItem(PROFILES[user].db + ':disp', r.disp);
       if (ok) { const salt = hex(crypto.getRandomValues(new Uint8Array(16))); localStorage.setItem(vkey, JSON.stringify({ salt, hash: await pbkdf2hex(pass, salt) })); }
     }
     if (!ok) {
@@ -1445,7 +1467,10 @@ async function loginSubmit() {
       return msg(lockLeft() ? `Senha errada. Bloqueado por ${Math.ceil(lockLeft() / 1000)} segundos.` : `Senha errada.${n >= 3 ? ` Mais ${5 - n} tentativa(s) antes de bloquear.` : ''}`);
     }
     gset('fails', null); gset('lockUntil', null);
+    const lembrar = !!$('#login-lembrar')?.checked; gset('lembrarPadrao', lembrar ? '1' : '0');
     if (navigator.onLine) { msg('Abrindo o Portal…'); await Promise.race([fbSignIn(user, pass).then(ok => ok && ensureKeys(user, pass)), new Promise(r => setTimeout(r, 15000))]); }
+    if (lembrar) { gset('lembrar:' + user, JSON.stringify({ exp: Date.now() + 30 * 864e5, token })); if (P.priv) await kvSet(user, P.priv).catch(() => {}); }
+    else { gset('lembrar:' + user, null); await kvDel(user).catch(() => {}); }
     await startSession(user, token, !stored);
   } finally { loggingIn = false; }
 }
@@ -1475,6 +1500,7 @@ async function startSession(user, token, firstTime) {
     } catch (e) { console.warn(e); }
   }
   scheduleSync(1500);
+  if (!setting('disp') && navigator.onLine) scriptCall('login').then(r => { if (r.disp) setting('disp', r.disp); }).catch(() => {});
   portalStart();
 }
 
@@ -1557,7 +1583,7 @@ document.addEventListener('click', async ev => {
     case 'drive-sync': syncNow(false); break;
     case 'drive-test': driveTest(); break;
     case 'drive-restore': driveRestore(); break;
-    case 'logout': fbLogout(); P.priv = null; P.shared = null; P.plain = {}; SESSION.user = null; showLogin(null); break;
+    case 'logout': gset('lembrar:' + SESSION.user, null); kvDel(SESSION.user).catch(() => {}); fbLogout(); P.priv = null; P.shared = null; P.plain = {}; SESSION.user = null; showLogin(null); break;
     case 'who': loginPick(d.u); break;
     case 'login-go': loginSubmit(); break;
     case 'toggle-pass': { const i = $('#login-pass'); i.type = i.type === 'password' ? 'text' : 'password'; break; }
@@ -1599,7 +1625,7 @@ document.addEventListener('change', async ev => {
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) hiddenAt = Date.now();
-  else if (SESSION.user && hiddenAt && Date.now() - hiddenAt > 120000) { const u = SESSION.user; SESSION.user = null; showLogin(u); }
+  else if (SESSION.user && hiddenAt && Date.now() - hiddenAt > 120000 && !lembrado(SESSION.user)) { const u = SESSION.user; SESSION.user = null; showLogin(u); }
 });
 window.addEventListener('hashchange', route);
 
@@ -1616,6 +1642,7 @@ new MutationObserver(() => storageInfo()).observe(document.getElementById('view'
   if (location.hash.startsWith('#setup=')) history.replaceState(null, '', location.pathname + '#inicio');
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (await entrarLembrado(gset('lastUser'))) return;
   showLogin(gset('lastUser') || window.APP_CONFIG.owner);
 })();
 
@@ -1639,8 +1666,8 @@ async function fbSignIn(user, pass) {
       body: JSON.stringify({ email: FB.emails[user], password: pass, returnSecureToken: true }),
     });
     const j = await r.json();
-    if (!r.ok) { setting('fbRefresh', null); P.err = /TOO_MANY/.test(j.error?.message || '') ? 'Muitas tentativas no Portal. Tente mais tarde.' : 'A conta do Portal ainda não foi criada ou a senha é diferente.'; return false; }
-    setting('fbRefresh', j.refreshToken); P.tok = j.idToken; P.exp = Date.now() + (+j.expiresIn - 120) * 1000; P.err = '';
+    if (!r.ok) { localStorage.removeItem(PROFILES[user].db + ':fbRefresh'); P.err = /TOO_MANY/.test(j.error?.message || '') ? 'Muitas tentativas no Portal. Tente mais tarde.' : 'A conta do Portal ainda não foi criada ou a senha é diferente.'; return false; }
+    localStorage.setItem(PROFILES[user].db + ':fbRefresh', j.refreshToken); P.tok = j.idToken; P.exp = Date.now() + (+j.expiresIn - 120) * 1000; P.err = '';
     return true;
   } catch { P.err = 'Sem internet para entrar no Portal.'; return false; }
 }
@@ -1736,6 +1763,7 @@ async function portalLoad(force) {
     if (force || v !== P.v || !P.ready) {
       const antes = new Set(P.recados.map(r => r.id));
       for (const c of PORTAL_COLS) P[c] = (await fsList(c)).map(o => cleanPortal(c, o)).filter(Boolean);
+      if (typeof aposCarregar === 'function') await aposCarregar();
       const novos = P.ready ? P.recados.filter(r => !antes.has(r.id) && r.autor !== SESSION.user) : [];
       P.v = v; P.ready = true; P.err = '';
       for (const r of novos) avisar(`Recado de ${r.autor}`, r.texto);
@@ -2023,7 +2051,9 @@ function cleanAny(v, depth = 0) {
   return null;
 }
 const _cleanOld = cleanPortal;
+const SECRETAS = ['recados', 'memorias', 'agenda'];
 cleanPortal = function (col, o) {
+  if (SECRETAS.includes(col) && o && o.enc) { if (!okFsId(o.id)) return null; return { id: o.id, enc: String(o.enc).slice(0, 900000), em: Number(o.em) || 0 }; }
   if (['recados', 'compras', 'tarefas'].includes(col)) return _cleanOld(col, o);
   if (!o || !okFsId(o.id)) return null;
   const r = cleanAny(o); r.id = o.id; return r;
@@ -2676,6 +2706,39 @@ portalAction = async function (a, d) {
 };
 document.addEventListener('input', ev => { if (ev.target.id === 'tenho-txt') P.tenho.ingredientes = ev.target.value; });
 
+/* ---------- Recados, memórias e agenda também trancados (ponta a ponta) ---------- */
+const _decCache = {};
+async function aposCarregar() {
+  P.shared = P.shared || null;
+  const migrar = [];
+  for (const col of SECRETAS) {
+    const out = [];
+    for (const o of P[col]) {
+      if (!o.enc) { out.push(o); if (cifraPronta()) migrar.push([col, o]); continue; }
+      let dec = _decCache[o.enc];
+      if (dec === undefined) { const t = await decifrar(o.enc); try { dec = t ? JSON.parse(t) : null; } catch { dec = null; } if (dec) _decCache[o.enc] = dec; }
+      if (!dec) { out.push(col === 'recados' ? { id: o.id, texto: '🔒 Entre de novo no app para ler', autor: '', em: o.em } : col === 'memorias' ? { id: o.id, titulo: '🔒', data: today(), texto: '', thumbs: [], fotos: [], autor: '', em: o.em, _trancado: true } : { id: o.id, titulo: '🔒', data: '', em: o.em, _trancado: true }); continue; }
+      const limpo = col === 'recados' ? _cleanOld('recados', { ...cleanAny(dec), id: o.id }) : { ...cleanAny(dec), id: o.id };
+      if (limpo) out.push(limpo);
+    }
+    P[col] = out;
+  }
+  for (const [col, o] of migrar.slice(0, 30)) { try { await fsSet(col, await paraBanco(col, o)); } catch (e) { console.warn('migrar', e); } }
+}
+async function paraBanco(col, obj) {
+  if (!SECRETAS.includes(col) || !cifraPronta()) return obj;
+  const { id, ...resto } = obj;
+  return { id, enc: await cifrar(JSON.stringify(resto)), em: Number(obj.em) || Date.now() };
+}
+portalSave = async function (col, obj, okMsg) {
+  if (obj._trancado) { toast('Este item está trancado. Entre de novo no app para editar.'); return false; }
+  try {
+    await fsSet(col, await paraBanco(col, obj));
+    const i = P[col].findIndex(x => x.id === obj.id); i >= 0 ? (P[col][i] = obj) : P[col].push(obj);
+    rerender(); if (okMsg) toast(okMsg); return true;
+  } catch (e) { toast('Não salvou: ' + (navigator.onLine ? e.message : 'sem internet')); return false; }
+};
+
 
 /* =====================================================================
    PORTAL — parte 3: Informações de emergência e "Onde estamos" (localização ao vivo)
@@ -2875,3 +2938,16 @@ portalAction = async function (a, d) {
 const _fbLogout3 = fbLogout;
 fbLogout = function () { if (LOC.watch != null) { navigator.geolocation.clearWatch(LOC.watch); LOC.watch = null; } clearInterval(LOC.timer); try { localStorage.removeItem(emergLocalKey()); } catch { } _fbLogout3(); };
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && LOC.watch != null && navigator.geolocation) navigator.geolocation.getCurrentPosition(p => enviarLoc(p, true), () => { }, { maximumAge: 10000 }); });
+
+/* ---------- Backup diário do Portal no Drive (dados trancados continuam trancados) ---------- */
+async function backupPortal() {
+  const hoje = today(); if (gset('portalBackup') === hoje || !navigator.onLine || !driveReady()) return;
+  try {
+    const cols = {};
+    for (const c of PORTAL_COLS) cols[c] = await fsList(c);
+    const r = await scriptCall('portalBackup', { dados: JSON.stringify({ app: 'portal-do-casal', em: new Date().toISOString(), por: SESSION.user, cols }) });
+    if (r.ok) gset('portalBackup', hoje);
+  } catch (e) { console.warn('backup portal', e); }
+}
+const _portalStart3 = portalStart;
+portalStart = function () { _portalStart3(); setTimeout(backupPortal, 20000); };
