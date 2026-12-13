@@ -2675,3 +2675,178 @@ portalAction = async function (a, d) {
   return false;
 };
 document.addEventListener('input', ev => { if (ev.target.id === 'tenho-txt') P.tenho.ingredientes = ev.target.value; });
+
+
+/* =====================================================================
+   PORTAL — parte 3: Informações de emergência e "Onde estamos" (localização ao vivo)
+   ===================================================================== */
+PORTAL_VIEWS.push('emergencia', 'onde');
+Object.assign(VIEWS, { emergencia: renderEmergencia, onde: renderOnde });
+HUB.find(g => g.sec === 'Utilidades').items.unshift(['emergencia', '🚑', 'Emergência', 'Alergias, sangue, contatos']);
+HUB.find(g => g.sec === 'Relacionamento').items.unshift(['onde', '📍', 'Onde estamos', 'Distância entre vocês']);
+
+/* ---------- EMERGÊNCIA ----------
+   Guardado trancado (criptografia do casal) no banco e uma cópia no celular,
+   para abrir mesmo sem internet depois de entrar no app. */
+const SANGUE = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-', 'Não sei'];
+const EMERG_CAMPOS = [
+  ['nomeCompleto', 'Nome completo', 'input'], ['nascimento', 'Data de nascimento', 'date'], ['sangue', 'Tipo sanguíneo', 'sangue'],
+  ['alergias', 'Alergias (remédios, comidas, picadas…)', 'area'], ['remedios', 'Remédios que usa', 'area'], ['condicoes', 'Condições de saúde / cirurgias', 'area'],
+  ['plano', 'Plano de saúde (nome e carteirinha)', 'input'], ['sus', 'Cartão do SUS', 'input'], ['hospital', 'Hospital / médico de preferência', 'input'], ['obs', 'Outras observações (doador, gravidez, deficiência…)', 'area'],
+];
+const emergLocalKey = () => 'cofre:emerg-cache:' + SESSION.user;
+function emergDe(quem) {
+  const doc = P.util.find(u => u.id === 'emerg-' + quem);
+  if (doc && P.plain[doc.id]) return P.plain[doc.id];
+  try { const c = JSON.parse(localStorage.getItem(emergLocalKey()) || '{}'); return c[quem] || null; } catch { return null; }
+}
+function emergCachear() {
+  const c = {}; for (const q of ['Henrique', 'Paula']) { const d = P.util.find(u => u.id === 'emerg-' + q); if (d && P.plain[d.id]) c[q] = P.plain[d.id]; }
+  if (Object.keys(c).length) try { localStorage.setItem(emergLocalKey(), JSON.stringify(c)); } catch { }
+}
+const telLink = t => { const n = String(t || '').replace(/[^\d+]/g, ''); return n.length >= 8 ? `tel:${n}` : ''; };
+function cardEmerg(quem) {
+  const e = emergDe(quem), eu = quem === SESSION.user;
+  const linha = (rot, v, forte) => v ? `<div class="em-linha ${forte ? 'forte' : ''}"><small>${rot}</small><b>${esc(v)}</b></div>` : '';
+  return `<div class="card emerg">
+    <div class="em-top"><h3>${eu ? 'Eu' : esc(quem)}${e?.nomeCompleto ? ` · <span class="muted">${esc(e.nomeCompleto)}</span>` : ''}</h3><button class="btn ghost small" data-action="em-edit" data-q="${quem}">✎ Editar</button></div>
+    ${e ? `
+      <div class="em-sangue"><span>🩸</span><div><small>Tipo sanguíneo</small><b>${esc(e.sangue || '—')}</b></div>${e.nascimento ? `<div><small>Nascimento</small><b>${fmtDate(e.nascimento)}</b></div>` : ''}</div>
+      ${linha('⚠️ Alergias', e.alergias || 'Nenhuma informada', true)}
+      ${linha('💊 Remédios', e.remedios)}${linha('🩺 Condições de saúde', e.condicoes)}
+      ${linha('🏥 Plano de saúde', e.plano)}${linha('🪪 Cartão do SUS', e.sus)}${linha('🏨 Hospital / médico', e.hospital)}${linha('📝 Observações', e.obs)}
+      ${(e.contatos || []).filter(c => c.nome || c.tel).length ? `<h4>📞 Contatos de emergência</h4>${e.contatos.filter(c => c.nome || c.tel).map(c => `<a class="row em-contato" ${telLink(c.tel) ? `href="${telLink(c.tel)}"` : ''}><span class="row-main"><b>${esc(c.nome || '')}</b><small>${[c.rel, c.tel].filter(Boolean).map(esc).join(' · ')}</small></span>${telLink(c.tel) ? '<span class="btn small primary">Ligar</span>' : ''}</a>`).join('')}` : ''}`
+    : `<p class="muted">Nada preenchido ainda.${eu ? ' Toque em Editar e preencha agora — leva 2 minutos.' : ''}</p>`}
+  </div>`;
+}
+function renderEmergencia() {
+  const g = portalGate();
+  const off = !navigator.onLine || g;
+  return `
+  <h2 class="title">🚑 Emergência</h2>
+  <div class="em-192"><a class="btn big" href="tel:192">🚑 SAMU 192</a><a class="btn big" href="tel:193">🚒 Bombeiros 193</a><a class="btn big" href="tel:190">🚓 Polícia 190</a></div>
+  ${off ? '<p class="hint info">Sem conexão: mostrando a última cópia salva neste celular.</p>' : avisoCifra()}
+  ${cardEmerg(OUTRO())}
+  ${cardEmerg(SESSION.user)}
+  <p class="muted small center">🔒 Trancado com a criptografia do casal: só vocês dois leem. Fica uma cópia neste celular para abrir mesmo sem internet (depois de entrar no app com a senha).</p>`;
+}
+function emForm(quem) {
+  const e = emergDe(quem) || {};
+  F = { kind: 'emerg', quem, ...Object.fromEntries(EMERG_CAMPOS.map(([k]) => [k, e[k] || ''])), contatos: [0, 1, 2].map(i => ({ nome: e.contatos?.[i]?.nome || '', tel: e.contatos?.[i]?.tel || '', rel: e.contatos?.[i]?.rel || '' })) };
+  sheet(`Emergência · ${quem === SESSION.user ? 'eu' : esc(quem)}`, EMERG_CAMPOS.map(([k, l, t]) =>
+    t === 'sangue' ? `<div class="field"><span>${l}</span><div class="chips wrap">${SANGUE.map(s => `<button class="chip ${F.sangue === s ? 'on' : ''}" data-action="f-chip" data-g="sangue" data-k="${s}">${s}</button>`).join('')}</div></div>`
+      : t === 'area' ? area(l, k, F[k], 'maxlength="600" rows="2"') : fld(l, k, F[k], t === 'date' ? 'type="date"' : 'maxlength="120"')).join('') +
+    `<h3 class="section">Contatos de emergência</h3>${F.contatos.map((c, i) => `<div class="grid3">${fld('Nome', `c${i}nome`, c.nome, 'maxlength="40"')}${fld('Telefone', `c${i}tel`, c.tel, 'inputmode="tel" maxlength="20"')}${fld('Quem é', `c${i}rel`, c.rel, 'maxlength="20" placeholder="mãe, irmão…"')}</div>`).join('')}`,
+    `<button class="btn primary grow" data-action="em-salvar">Salvar e trancar 🔒</button>`);
+}
+async function emSalvar() {
+  const dados = Object.fromEntries(EMERG_CAMPOS.map(([k, , t]) => [k, String(F[k] || '').slice(0, t === 'area' ? 600 : 120)]));
+  if (!okDate(dados.nascimento)) dados.nascimento = '';
+  if (!SANGUE.includes(dados.sangue)) dados.sangue = '';
+  dados.contatos = [0, 1, 2].map(i => ({ nome: String(F[`c${i}nome`] ?? F.contatos[i].nome).slice(0, 40), tel: String(F[`c${i}tel`] ?? F.contatos[i].tel).slice(0, 20), rel: String(F[`c${i}rel`] ?? F.contatos[i].rel).slice(0, 20) }));
+  try {
+    const id = 'emerg-' + F.quem, enc = await cifrar(JSON.stringify(dados));
+    P.plain[id] = dados;
+    if (await portalSave('util', { id, tipo: 'emerg', enc, em: Date.now() }, '🔒 Informações de emergência salvas')) { emergCachear(); closeSheet(); }
+  } catch (e) { toast(e.message); }
+}
+
+/* ---------- ONDE ESTAMOS (localização ao vivo, só com o app aberto) ---------- */
+const LOC = { watch: null, ultimoEnvio: 0, ultimaPos: null, outro: null, outroEm: 0, timer: null };
+function distKm(a, b) {
+  const R = 6371, r = x => x * Math.PI / 180, dLat = r(b.lat - a.lat), dLng = r(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function rumo(a, b) {
+  const r = x => x * Math.PI / 180, y = Math.sin(r(b.lng - a.lng)) * Math.cos(r(b.lat)), x = Math.cos(r(a.lat)) * Math.sin(r(b.lat)) - Math.sin(r(a.lat)) * Math.cos(r(b.lat)) * Math.cos(r(b.lng - a.lng));
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+const fmtDist = km => km < 1 ? `${Math.round(km * 1000)} metros` : `${km.toFixed(km < 10 ? 1 : 0).replace('.', ',')} km`;
+function fraseDist(km) {
+  if (km < 0.05) return 'Vocês estão juntinhos 💞';
+  if (km < 0.5) return 'Pertinho, quase dá pra ouvir 🥰';
+  if (km < 5) return 'Na mesma região 💕';
+  if (km < 50) return 'Um pouquinho longe, mas o coração tá perto ❤️';
+  return 'Longe no mapa, juntos no coração 💌';
+}
+const meuLocAtivo = () => !!LOC.watch;
+function outroLoc() {
+  const o = outroPerfil();
+  if (!o.locAtivo || !o.loc) return null;
+  const k = o.loc + '|' + o.locEm;
+  if (LOC._k !== k) { LOC._k = k; decifrar(o.loc).then(t => { try { LOC.outro = t ? JSON.parse(t) : null; LOC.outroEm = o.locEm; if (curView() === 'onde') rerender(); } catch { } }); }
+  return LOC.outro && Date.now() - (o.locEm || 0) < 6 * 3600e3 ? LOC.outro : null;
+}
+async function enviarLoc(pos, forcar) {
+  const p = { lat: +pos.coords.latitude.toFixed(5), lng: +pos.coords.longitude.toFixed(5), acc: Math.round(pos.coords.accuracy || 0) };
+  const mexeu = !LOC.ultimaPos || distKm(LOC.ultimaPos, p) > 0.03;
+  LOC.ultimaPos = p;
+  if (!forcar && Date.now() - LOC.ultimoEnvio < (mexeu ? 15000 : 60000)) { if (curView() === 'onde') atualizarOnde(); return; }
+  LOC.ultimoEnvio = Date.now();
+  try { await fsMerge('perfil', SESSION.user, { loc: await cifrar(JSON.stringify(p)), locEm: Date.now(), locAtivo: true }); } catch (e) { console.warn('loc', e); }
+  if (curView() === 'onde') atualizarOnde();
+}
+function ligarLoc() {
+  if (!('geolocation' in navigator)) return toast('Este celular não permite localização.');
+  if (!cifraPronta()) return toast(`A localização é trancada: precisa que ${OUTRO()} tenha entrado no app atualizado.`);
+  LOC.watch = navigator.geolocation.watchPosition(p => enviarLoc(p, LOC.ultimoEnvio === 0), err => {
+    toast(err.code === 1 ? 'Permita a localização para o app nas configurações do celular.' : 'Não consegui pegar a localização.');
+    desligarLoc();
+  }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
+  clearInterval(LOC.timer); LOC.timer = setInterval(() => { if (curView() === 'onde' && document.visibilityState === 'visible') portalLoad(); }, 6000);
+  rerender(); toast(`📍 ${OUTRO()} agora vê onde você está`);
+}
+async function desligarLoc() {
+  if (LOC.watch != null) navigator.geolocation.clearWatch(LOC.watch);
+  LOC.watch = null; LOC.ultimoEnvio = 0; clearInterval(LOC.timer);
+  try { await fsMerge('perfil', SESSION.user, { locAtivo: false, loc: '' }); } catch { }
+  rerender();
+}
+function atualizarOnde() { const el = $('#onde-box'); if (el) el.innerHTML = ondeBox(); }
+function ondeBox() {
+  const eu = LOC.ultimaPos, ele = outroLoc(), nome = esc(outroPerfil().nome || OUTRO());
+  if (eu && ele) {
+    const km = distKm(eu, ele), ang = rumo(eu, ele);
+    return `<div class="radar"><div class="pulso"></div><div class="pulso p2"></div>
+      <span class="eu">💗<small>você</small></span>
+      <span class="ele" style="transform:rotate(${ang}deg) translateY(-110px) rotate(${-ang}deg)">💖<small>${nome}</small></span></div>
+      <div class="dist"><b>${fmtDist(km)}</b><span>de distância</span><p>${fraseDist(km)}</p></div>
+      <p class="muted small center">${nome} atualizou ${quando(LOC.outroEm)}</p>
+      <a class="btn ghost full" href="https://www.google.com/maps/search/?api=1&query=${ele.lat},${ele.lng}" target="_blank" rel="noopener">Ver ${nome} no mapa</a>`;
+  }
+  if (ele && !eu) return `<div class="radar so"><div class="pulso"></div><span class="eu">💖<small>${nome}</small></span></div>
+    <p class="center"><b>${nome} está compartilhando com você 💕</b><br><span class="muted small">Ligue o seu também para ver a distância entre vocês.</span></p>
+    <a class="btn ghost full" href="https://www.google.com/maps/search/?api=1&query=${ele.lat},${ele.lng}" target="_blank" rel="noopener">Ver ${nome} no mapa</a>`;
+  if (eu && !ele) return `<div class="radar so"><div class="pulso"></div><span class="eu">💗<small>você</small></span></div>
+    <p class="center"><b>Você está compartilhando 📍</b><br><span class="muted small">Esperando ${nome} ligar também…</span></p>`;
+  return `<div class="radar so off"><span class="eu">🤍</span></div><p class="center muted">Ninguém compartilhando agora.</p>`;
+}
+function renderOnde() {
+  const g = portalGate(); if (g) return `<div class="rel">${relHead('Onde estamos')}${g}</div>`;
+  return `<div class="rel">
+  ${relHead('Onde estamos 📍')}
+  ${avisoCifra()}
+  <div class="card onde" id="onde-box">${ondeBox()}</div>
+  ${meuLocAtivo() ? `<button class="btn ghost full big" data-action="loc-off">Parar de compartilhar</button>` : `<button class="btn primary full big" data-action="loc-on" ${cifraPronta() ? '' : 'disabled'}>💗 Compartilhar onde estou</button>`}
+  <p class="muted small center">Funciona enquanto o app estiver aberto. A localização é trancada: só vocês dois veem. Ao fechar o app, o outro vê a última posição e a hora.</p>
+  <p class="muted small center">Para acompanhar 24h, use também o Google Maps → foto do perfil → Compartilhamento de local.</p></div>`;
+}
+
+/* ---------- Ganchos ---------- */
+const _portalLoad3 = portalLoad;
+portalLoad = async function (force) { await _portalLoad3(force); emergCachear(); if (curView() === 'onde') atualizarOnde(); };
+const _portalAction4 = portalAction;
+portalAction = async function (a, d) {
+  if (await _portalAction4(a, d)) return true;
+  switch (a) {
+    case 'em-edit': emForm(d.q); return true;
+    case 'em-salvar': await emSalvar(); return true;
+    case 'loc-on': ligarLoc(); return true;
+    case 'loc-off': await desligarLoc(); return true;
+  }
+  return false;
+};
+const _fbLogout3 = fbLogout;
+fbLogout = function () { if (LOC.watch != null) { navigator.geolocation.clearWatch(LOC.watch); LOC.watch = null; } clearInterval(LOC.timer); try { localStorage.removeItem(emergLocalKey()); } catch { } _fbLogout3(); };
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && LOC.watch != null && navigator.geolocation) navigator.geolocation.getCurrentPosition(p => enviarLoc(p, true), () => { }, { maximumAge: 10000 }); });

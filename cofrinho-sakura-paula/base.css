@@ -308,3 +308,27 @@ a.card,a.card *{text-decoration:none;color:inherit}
 .receita p{margin:0}.receita details{font-size:.88rem}.receita ol{margin:6px 0 0;padding-left:20px}
 .row-btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
 .tenho textarea{margin:6px 0}
+/* Emergência */
+.em-192{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0}
+.em-192 .btn{background:#e5484d;color:#fff;border-color:#e5484d;font-size:.8rem;padding:12px 4px;text-align:center;text-decoration:none}
+.emerg{border-left:5px solid #e5484d}
+.em-top{display:flex;justify-content:space-between;align-items:center;gap:8px}.em-top h3{margin:0;font-size:1.05rem}
+.em-sangue{display:flex;gap:16px;align-items:center;margin:10px 0;padding:10px;border-radius:12px;background:rgba(229,72,77,.12)}
+.em-sangue span{font-size:1.8rem}.em-sangue div{display:flex;flex-direction:column}.em-sangue b{font-size:1.4rem}
+.em-linha{display:flex;flex-direction:column;padding:6px 0;border-top:1px dashed var(--line)}
+.em-linha small{opacity:.7}.em-linha b{font-weight:600;white-space:pre-wrap}.em-linha.forte b{color:#e5484d}
+.emerg h4{margin:12px 0 4px}.em-contato{text-decoration:none;color:inherit}
+.grid3{display:grid;grid-template-columns:1.2fr 1.2fr 1fr;gap:6px}.grid3 .field{min-width:0}
+/* Onde estamos */
+.onde{display:flex;flex-direction:column;align-items:center;gap:8px;padding:20px 12px}
+.radar{position:relative;width:260px;height:260px;border-radius:50%;background:radial-gradient(circle,rgba(255,95,143,.18) 0 30%,rgba(255,95,143,.08) 30% 60%,rgba(255,95,143,.03) 60%);display:flex;align-items:center;justify-content:center;border:1px dashed rgba(255,95,143,.4)}
+.radar.so{width:180px;height:180px}.radar.off{filter:grayscale(1);opacity:.5}
+.pulso{position:absolute;inset:40%;border-radius:50%;border:2px solid #ff5f8f;animation:pulso 2.4s ease-out infinite}
+.pulso.p2{animation-delay:1.2s}
+@keyframes pulso{from{inset:42%;opacity:.9}to{inset:-2%;opacity:0}}
+.radar .eu,.radar .ele{position:absolute;display:flex;flex-direction:column;align-items:center;font-size:2rem;line-height:1}
+.radar small{font-size:.65rem;font-weight:700;margin-top:2px}
+.radar .ele{animation:bate 1.4s ease-in-out infinite}
+@keyframes bate{50%{scale:1.15}}
+.dist{text-align:center}.dist b{display:block;font-size:2rem;background:linear-gradient(90deg,#ff5f8f,#c86bfa);-webkit-background-clip:text;background-clip:text;color:transparent}
+.dist span{opacity:.7}.dist p{margin:6px 0 0;font-weight:600}
