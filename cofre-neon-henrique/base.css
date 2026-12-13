@@ -345,3 +345,4 @@ a.card,a.card *{text-decoration:none;color:inherit}
 .mapa-pin.eu::after{content:'';position:absolute;top:10px;width:34px;height:34px;border-radius:50%;border:2px solid #ff5f8f;animation:pulso2 2s ease-out infinite;z-index:-1}
 @keyframes pulso2{from{transform:scale(.6);opacity:.9}to{transform:scale(2.4);opacity:0}}
 .mapa-cred{position:absolute;right:6px;bottom:4px;font-size:.6rem;background:rgba(255,255,255,.8);color:#333;padding:1px 5px;border-radius:6px;text-decoration:none}
+.lembrar{display:flex;align-items:center;gap:8px;margin:12px 0 4px;font-size:.92rem;cursor:pointer}.lembrar input{width:20px;height:20px;accent-color:var(--primary)}

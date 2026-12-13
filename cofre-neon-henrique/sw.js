@@ -1,5 +1,5 @@
 /* Service worker: deixa o app abrir sem internet e recebe comprovantes compartilhados do app do banco. */
-const VERSION = 'cofre-20261213195252-henrique';
+const VERSION = 'cofre-20261213195900-henrique';
 const SHELL = ['./', 'index.html', 'app.js', 'base.css', 'theme.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
