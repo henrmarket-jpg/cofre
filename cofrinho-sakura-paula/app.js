@@ -2803,22 +2803,47 @@ async function desligarLoc() {
   try { await fsMerge('perfil', SESSION.user, { locAtivo: false, loc: '' }); } catch { }
   rerender();
 }
+/* Mapa de ruas (OpenStreetMap), desenhado sem biblioteca: só imagens de mapa e os corações por cima */
+function mercator(lat, lng, z) {
+  const n = 256 * 2 ** z, s = Math.sin(lat * Math.PI / 180);
+  return { x: (lng + 180) / 360 * n, y: (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n };
+}
+function mapaHTML(pontos) {
+  const W = Math.min(window.innerWidth - 40, 440), H = 280, pad = 60;
+  let z = 17;
+  if (pontos.length > 1) for (; z > 3; z--) {
+    const a = mercator(pontos[0].lat, pontos[0].lng, z), b = mercator(pontos[1].lat, pontos[1].lng, z);
+    if (Math.abs(a.x - b.x) <= W - pad * 2 && Math.abs(a.y - b.y) <= H - pad * 2) break;
+  } else z = 16;
+  const px = pontos.map(p => mercator(p.lat, p.lng, z));
+  const cx = px.reduce((s, p) => s + p.x, 0) / px.length, cy = px.reduce((s, p) => s + p.y, 0) / px.length;
+  const x0 = cx - W / 2, y0 = cy - H / 2, max = 2 ** z;
+  let tiles = '';
+  for (let tx = Math.floor(x0 / 256); tx <= Math.floor((x0 + W) / 256); tx++)
+    for (let ty = Math.floor(y0 / 256); ty <= Math.floor((y0 + H) / 256); ty++) {
+      if (ty < 0 || ty >= max) continue;
+      const wx = ((tx % max) + max) % max;
+      tiles += `<img src="https://tile.openstreetmap.org/${z}/${wx}/${ty}.png" style="left:${Math.round(tx * 256 - x0)}px;top:${Math.round(ty * 256 - y0)}px" alt="" loading="lazy" referrerpolicy="strict-origin-when-cross-origin">`;
+    }
+  const pos = px.map(p => ({ x: Math.round(p.x - x0), y: Math.round(p.y - y0) }));
+  const linha = pos.length > 1 ? `<svg class="mapa-linha" width="${W}" height="${H}"><line x1="${pos[0].x}" y1="${pos[0].y}" x2="${pos[1].x}" y2="${pos[1].y}"/></svg>` : '';
+  const marc = pontos.map((p, i) => `<span class="mapa-pin ${p.eu ? 'eu' : 'ele'}" style="left:${pos[i].x}px;top:${pos[i].y}px"><i>${p.eu ? '💗' : '💖'}</i><small>${esc(p.nome)}</small></span>`).join('');
+  return `<div class="mapa" style="width:${W}px;height:${H}px">${tiles}${linha}${marc}<a class="mapa-cred" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a></div>`;
+}
 function atualizarOnde() { const el = $('#onde-box'); if (el) el.innerHTML = ondeBox(); }
 function ondeBox() {
   const eu = LOC.ultimaPos, ele = outroLoc(), nome = esc(outroPerfil().nome || OUTRO());
   if (eu && ele) {
-    const km = distKm(eu, ele), ang = rumo(eu, ele);
-    return `<div class="radar"><div class="pulso"></div><div class="pulso p2"></div>
-      <span class="eu">💗<small>você</small></span>
-      <span class="ele" style="transform:rotate(${ang}deg) translateY(-110px) rotate(${-ang}deg)">💖<small>${nome}</small></span></div>
+    const km = distKm(eu, ele);
+    return `${mapaHTML([{ ...eu, eu: true, nome: 'você' }, { ...ele, nome }])}
       <div class="dist"><b>${fmtDist(km)}</b><span>de distância</span><p>${fraseDist(km)}</p></div>
       <p class="muted small center">${nome} atualizou ${quando(LOC.outroEm)}</p>
       <a class="btn ghost full" href="https://www.google.com/maps/search/?api=1&query=${ele.lat},${ele.lng}" target="_blank" rel="noopener">Ver ${nome} no mapa</a>`;
   }
-  if (ele && !eu) return `<div class="radar so"><div class="pulso"></div><span class="eu">💖<small>${nome}</small></span></div>
+  if (ele && !eu) return `${mapaHTML([{ ...ele, nome }])}
     <p class="center"><b>${nome} está compartilhando com você 💕</b><br><span class="muted small">Ligue o seu também para ver a distância entre vocês.</span></p>
     <a class="btn ghost full" href="https://www.google.com/maps/search/?api=1&query=${ele.lat},${ele.lng}" target="_blank" rel="noopener">Ver ${nome} no mapa</a>`;
-  if (eu && !ele) return `<div class="radar so"><div class="pulso"></div><span class="eu">💗<small>você</small></span></div>
+  if (eu && !ele) return `${mapaHTML([{ ...eu, eu: true, nome: 'você' }])}
     <p class="center"><b>Você está compartilhando 📍</b><br><span class="muted small">Esperando ${nome} ligar também…</span></p>`;
   return `<div class="radar so off"><span class="eu">🤍</span></div><p class="center muted">Ninguém compartilhando agora.</p>`;
 }
