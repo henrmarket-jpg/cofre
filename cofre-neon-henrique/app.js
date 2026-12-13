@@ -1445,7 +1445,7 @@ async function loginSubmit() {
       return msg(lockLeft() ? `Senha errada. Bloqueado por ${Math.ceil(lockLeft() / 1000)} segundos.` : `Senha errada.${n >= 3 ? ` Mais ${5 - n} tentativa(s) antes de bloquear.` : ''}`);
     }
     gset('fails', null); gset('lockUntil', null);
-    if (navigator.onLine) { msg('Abrindo o Portal…'); await Promise.race([fbSignIn(user, pass), new Promise(r => setTimeout(r, 8000))]); }
+    if (navigator.onLine) { msg('Abrindo o Portal…'); await Promise.race([fbSignIn(user, pass).then(ok => ok && ensureKeys(user, pass)), new Promise(r => setTimeout(r, 15000))]); }
     await startSession(user, token, !stored);
   } finally { loggingIn = false; }
 }
@@ -1557,7 +1557,7 @@ document.addEventListener('click', async ev => {
     case 'drive-sync': syncNow(false); break;
     case 'drive-test': driveTest(); break;
     case 'drive-restore': driveRestore(); break;
-    case 'logout': fbLogout(); SESSION.user = null; showLogin(null); break;
+    case 'logout': fbLogout(); P.priv = null; P.shared = null; P.plain = {}; SESSION.user = null; showLogin(null); break;
     case 'who': loginPick(d.u); break;
     case 'login-go': loginSubmit(); break;
     case 'toggle-pass': { const i = $('#login-pass'); i.type = i.type === 'password' ? 'text' : 'password'; break; }
@@ -1698,7 +1698,7 @@ async function fsList(col) {
   } while (page);
   return out;
 }
-const okFsId = id => typeof id === 'string' && /^[a-z0-9-]{6,40}$/i.test(id);
+const okFsId = id => typeof id === 'string' && /^[a-z0-9-]{3,40}$/i.test(id);
 async function fsSet(col, obj) {
   const { id, ...data } = obj;
   if (!okFsId(id)) throw new Error('id inválido');
@@ -1999,3 +1999,571 @@ async function portalInput(k, el) {
   }
   return false;
 }
+
+
+/* =====================================================================
+   PORTAL — parte 2: criptografia, chat, agenda, cardápio, viagens,
+   relacionamento (memórias, sonhos, roletas), perfil/humor, utilidades
+   ===================================================================== */
+const OUTRO = () => SESSION.user === 'Henrique' ? 'Paula' : 'Henrique';
+PORTAL_COLS.push('perfil', 'chat', 'agenda', 'cardapio', 'viagens', 'memorias', 'sonhos', 'roletas', 'util');
+PORTAL_VIEWS.push('chat', 'agenda', 'cardapio', 'viagens', 'memorias', 'sonhos', 'roletas', 'perfil', 'util');
+Object.assign(VIEWS, { chat: renderChat, agenda: renderAgenda, cardapio: renderCardapio, viagens: renderViagens, memorias: renderMemorias, sonhos: renderSonhos, roletas: renderRoletas, perfil: renderPerfil, util: renderUtil });
+for (const c of PORTAL_COLS) P[c] = P[c] || [];
+P.plain = {};
+
+/* ---------- Limpeza genérica do que vem do banco ---------- */
+function cleanAny(v, depth = 0) {
+  if (v === null || typeof v === 'boolean') return v;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v === 'string') return v.slice(0, 60000);
+  if (depth > 4) return null;
+  if (Array.isArray(v)) return v.slice(0, 200).map(x => cleanAny(x, depth + 1));
+  if (typeof v === 'object') { const o = {}; for (const [k, x] of Object.entries(v).slice(0, 60)) if (/^[\w-]{1,40}$/.test(k)) o[k] = cleanAny(x, depth + 1); return o; }
+  return null;
+}
+const _cleanOld = cleanPortal;
+cleanPortal = function (col, o) {
+  if (['recados', 'compras', 'tarefas'].includes(col)) return _cleanOld(col, o);
+  if (!o || !okFsId(o.id)) return null;
+  const r = cleanAny(o); r.id = o.id; return r;
+};
+
+/* ---------- Criptografia de ponta a ponta (ECDH P-256 + AES-GCM) ----------
+   Cada um tem um par de chaves. A chave privada fica guardada no banco
+   TRANCADA com a senha da pessoa (PBKDF2 310 mil rodadas). A chave do casal
+   nasce da combinação das duas — nem o Google consegue ler. */
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function kek(pass, salt) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 310000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function fsMerge(col, id, obj) {
+  const mask = Object.keys(obj).map(k => 'updateMask.fieldPaths=' + encodeURIComponent(k)).join('&');
+  await fsReq('PATCH', `/${col}/${id}`, { fields: toFS(obj).mapValue.fields }, '?' + mask);
+  await bumpVersion();
+}
+async function ensureKeys(user, pass) {
+  try {
+    const d = await fsReq('GET', '/perfil/' + user);
+    const me = d ? docToObj(d) : {};
+    if (me.wrapped && me.salt && me.pub) {
+      const k = await kek(pass, unb64(me.salt));
+      const w = unb64(me.wrapped);
+      const pk = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: w.slice(0, 12) }, k, w.slice(12));
+      P.priv = await crypto.subtle.importKey('pkcs8', pk, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveKey']);
+      return true;
+    }
+    const kp = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveKey']);
+    const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await kek(pass, salt), await crypto.subtle.exportKey('pkcs8', kp.privateKey));
+    const wrapped = new Uint8Array(12 + ct.byteLength); wrapped.set(iv); wrapped.set(new Uint8Array(ct), 12);
+    await fsMerge('perfil', user, { pub: JSON.stringify(await crypto.subtle.exportKey('jwk', kp.publicKey)), wrapped: b64(wrapped), salt: b64(salt) });
+    P.priv = await crypto.subtle.importKey('pkcs8', await crypto.subtle.exportKey('pkcs8', kp.privateKey), { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveKey']);
+    return true;
+  } catch (e) { console.warn('chaves', e); P.priv = null; return false; }
+}
+async function chaveCasal() {
+  if (P.shared) return P.shared;
+  const outro = P.perfil.find(p => p.id === OUTRO());
+  if (!P.priv || !outro?.pub) return null;
+  const pub = await crypto.subtle.importKey('jwk', JSON.parse(outro.pub), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  P.shared = await crypto.subtle.deriveKey({ name: 'ECDH', public: pub }, P.priv, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  return P.shared;
+}
+async function cifrar(txt) {
+  const k = await chaveCasal(); if (!k) throw new Error(`A criptografia liga quando ${OUTRO()} entrar no app atualizado pela primeira vez.`);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, new TextEncoder().encode(txt));
+  return b64(iv) + '.' + b64(ct);
+}
+async function decifrar(s) {
+  try { const k = await chaveCasal(); if (!k || !s) return null; const [iv, ct] = s.split('.'); return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv) }, k, unb64(ct))); }
+  catch { return null; }
+}
+async function decifrarTudo() {
+  for (const m of P.chat) if (m.enc && !(m.id in P.plain)) P.plain[m.id] = await decifrar(m.enc);
+  for (const u of P.util) if (u.enc && !(u.id in P.plain)) { const t = await decifrar(u.enc); try { P.plain[u.id] = t ? JSON.parse(t) : null; } catch { P.plain[u.id] = null; } }
+}
+const cifraPronta = () => !!(P.priv && P.perfil.find(p => p.id === OUTRO())?.pub);
+function avisoCifra() {
+  if (!P.priv) return `<div class="card alert soft"><b>🔒 Criptografia desligada neste celular</b><span>Saia e entre de novo com internet para ligar.</span></div>`;
+  if (!cifraPronta()) return `<div class="card alert soft"><b>🔒 Aguardando ${OUTRO()}</b><span>Assim que ${OUTRO()} entrar no app atualizado, a área trancada liga para os dois.</span></div>`;
+  return '';
+}
+
+/* ---------- Gancho: depois de carregar, decifra e confere lembretes ---------- */
+const _portalLoad = portalLoad;
+portalLoad = async function (force) {
+  const antesChat = new Set(P.chat.map(m => m.id));
+  await _portalLoad(force);
+  P.shared = P.shared || null;
+  await decifrarTudo();
+  const novos = P.chat.filter(m => !antesChat.has(m.id) && m.de !== SESSION.user);
+  if (antesChat.size && novos.length) avisar(`Mensagem de ${OUTRO()}`, P.plain[novos[novos.length - 1].id] || '🔒 mensagem');
+  lembretesAgenda();
+  if (['chat', 'util', 'hub'].includes(curView())) rerender();
+};
+
+/* ---------- Helpers de formulário em folha ---------- */
+const dsKey = el => el.dataset.k;
+function sheet(title, body, actions) {
+  openSheet(`<div class="sheet-head"><button class="icon-btn" data-action="close-sheet">✕</button><h2>${title}</h2><span></span></div>${body}<div class="sheet-actions">${actions}</div>`);
+}
+const fld = (label, k, v = '', extra = '') => `<label class="field"><span>${label}</span><input value="${esc(v ?? '')}" data-input="f" data-k="${k}" ${extra}></label>`;
+const area = (label, k, v = '', extra = '') => `<label class="field"><span>${label}</span><textarea rows="3" data-input="f" data-k="${k}" ${extra}>${esc(v ?? '')}</textarea></label>`;
+const novoId = () => uid();
+
+/* =================== CHAT =================== */
+function renderChat() {
+  const g = portalGate(); if (g) return `<h2 class="title">Chat</h2>${g}`;
+  const msgs = [...P.chat].sort((a, b) => a.em - b.em).slice(-200);
+  return `
+  <h2 class="title">Chat 🔒</h2>
+  ${avisoCifra()}
+  <div class="chat" id="chat-box">${msgs.map(m => `<div class="bolha ${m.de === SESSION.user ? 'eu' : 'ele'}"><p>${P.plain[m.id] != null ? esc(P.plain[m.id]) : '<i>🔒 não deu para abrir</i>'}</p><small>${quando(m.em)}</small></div>`).join('') || emptyState('Nenhuma mensagem ainda.')}</div>
+  <div class="chat-input"><textarea id="chat-txt" rows="1" maxlength="2000" placeholder="Mensagem para ${OUTRO()}…" ${cifraPronta() ? '' : 'disabled'}></textarea><button class="btn primary" data-action="chat-enviar" ${cifraPronta() ? '' : 'disabled'} aria-label="Enviar">➤</button></div>
+  <p class="muted small center">Criptografia de ponta a ponta: só vocês dois conseguem ler.</p>`;
+}
+async function chatEnviar() {
+  const el = $('#chat-txt'); const t = el.value.trim(); if (!t) return;
+  try { const enc = await cifrar(t.slice(0, 2000)); const id = novoId(); P.plain[id] = t; el.value = ''; await portalSave('chat', { id, de: SESSION.user, enc, em: Date.now() }); setTimeout(() => { const b = $('#chat-box'); if (b) b.scrollTop = b.scrollHeight; window.scrollTo(0, document.body.scrollHeight); }, 50); }
+  catch (e) { toast(e.message); }
+}
+
+/* =================== AGENDA DO CASAL =================== */
+const TIPOS_AG = { compromisso: ['📌', 'Compromisso'], aniversario: ['🎂', 'Aniversário'], especial: ['💞', 'Data especial'] };
+function proximaData(e, hoje = today()) {
+  if (!e.anual) return e.data;
+  const y = +hoje.slice(0, 4); let d = `${y}${e.data.slice(4)}`;
+  if (d < hoje) d = `${y + 1}${e.data.slice(4)}`;
+  return d;
+}
+const diasAte = d => Math.round((new Date(d + 'T12:00') - new Date(today() + 'T12:00')) / 86400000);
+function proximosEventos(n = 30) {
+  return P.agenda.filter(e => okDate(e.data)).map(e => ({ e, d: proximaData(e) })).filter(x => diasAte(x.d) >= 0 && diasAte(x.d) <= n).sort((a, b) => a.d.localeCompare(b.d) || (a.e.hora || '').localeCompare(b.e.hora || ''));
+}
+function lembretesAgenda() {
+  for (const { e, d } of proximosEventos(1)) {
+    const k = `cofre:lembrete:${e.id}:${d}`;
+    if (localStorage.getItem(k)) continue;
+    localStorage.setItem(k, '1');
+    const dd = diasAte(d);
+    avisar(`${TIPOS_AG[e.tipo]?.[0] || '📌'} ${dd === 0 ? 'Hoje' : 'Amanhã'}`, `${e.titulo}${e.hora ? ' às ' + e.hora : ''}`);
+  }
+}
+function renderAgenda() {
+  const g = portalGate(); if (g) return `<h2 class="title">Agenda do casal</h2>${g}`;
+  const prox = proximosEventos(400);
+  const quandoTxt = d => { const n = diasAte(d); return n === 0 ? 'Hoje' : n === 1 ? 'Amanhã' : n < 7 ? `Em ${n} dias` : fmtDate(d); };
+  return `
+  <h2 class="title">Agenda do casal</h2>
+  <button class="btn primary full" data-action="ag-novo">+ Novo compromisso ou data</button>
+  ${prox.map(({ e, d }) => `<div class="row" data-action="ag-edit" data-id="${e.id}"><span class="dir ev">${TIPOS_AG[e.tipo]?.[0] || '📌'}</span><span class="row-main"><b>${esc(e.titulo)}</b><small>${quandoTxt(d)}${e.hora ? ' · ' + esc(e.hora) : ''}${e.anual ? ' · todo ano' : ''}${e.quem && e.quem !== 'ambos' ? ' · ' + esc(e.quem) : ''}</small></span></div>`).join('') || emptyState('Nada marcado. Que tal colocar os aniversários?')}
+  <p class="muted small center">Você recebe um aviso no dia anterior e no dia, quando abrir o app.</p>`;
+}
+function agForm(id) {
+  const e = id ? P.agenda.find(x => x.id === id) : null;
+  F = { kind: 'ag', id: e?.id || null, titulo: e?.titulo || '', data: e?.data || today(), hora: e?.hora || '', tipo: e?.tipo || 'compromisso', anual: !!e?.anual, quem: e?.quem || 'ambos', nota: e?.nota || '' };
+  sheet(e ? 'Editar' : 'Novo na agenda', `
+    ${fld('O quê', 'titulo', F.titulo, 'maxlength="80" placeholder="Ex.: Dentista, aniversário da mãe…"')}
+    <div class="chips wrap">${Object.entries(TIPOS_AG).map(([k, [ic, l]]) => `<button class="chip ${F.tipo === k ? 'on' : ''}" data-action="f-chip" data-g="tipo" data-k="${k}">${ic} ${l}</button>`).join('')}</div>
+    <div class="grid2">${fld('Data', 'data', F.data, 'type="date"')}${fld('Hora (opcional)', 'hora', F.hora, 'type="time"')}</div>
+    <label class="check-row row"><input type="checkbox" data-input="f-check" data-k="anual" ${F.anual ? 'checked' : ''}><span class="row-main"><b>Repete todo ano</b><small>Aniversários e datas especiais</small></span></label>
+    <div class="chips">${['ambos', 'Henrique', 'Paula'].map(p => `<button class="chip ${F.quem === p ? 'on' : ''}" data-action="f-chip" data-g="quem" data-k="${p}">${p === 'ambos' ? 'Os dois' : p}</button>`).join('')}</div>
+    ${area('Observação', 'nota', F.nota, 'maxlength="500"')}`,
+    `${e ? '<button class="btn ghost danger" data-action="ag-del">Apagar</button>' : ''}<button class="btn primary grow" data-action="ag-salvar">Salvar</button>`);
+}
+async function agSalvar() {
+  if (!F.titulo.trim()) return toast('Escreva o que é.'); if (!okDate(F.data)) return toast('Data inválida.');
+  const o = { id: F.id || novoId(), titulo: F.titulo.trim().slice(0, 80), data: F.data, hora: /^\d\d:\d\d$/.test(F.hora) ? F.hora : '', tipo: F.tipo, anual: !!F.anual, quem: F.quem, nota: F.nota.slice(0, 500), autor: SESSION.user, em: Date.now() };
+  if (await portalSave('agenda', o, 'Salvo na agenda ✓')) closeSheet();
+}
+
+/* =================== CARDÁPIO DA SEMANA + IA =================== */
+const DIAS = [['seg', 'Segunda'], ['ter', 'Terça'], ['qua', 'Quarta'], ['qui', 'Quinta'], ['sex', 'Sexta'], ['sab', 'Sábado'], ['dom', 'Domingo']];
+const REFS = [['cafe', '☕ Café'], ['almoco', '🍛 Almoço'], ['janta', '🌙 Janta']];
+function segundaDe(ds) { const d = new Date(ds + 'T12:00'); const w = (d.getDay() + 6) % 7; d.setDate(d.getDate() - w); return isoDate(d); }
+P.semana = null;
+function semanaDoc() { const id = 'sem-' + (P.semana || segundaDe(today())); return P.cardapio.find(c => c.id === id) || { id, dias: {}, extras: '', ia: null }; }
+function renderCardapio() {
+  const g = portalGate(); if (g) return `<h2 class="title">Cardápio</h2>${g}`;
+  P.semana = P.semana || segundaDe(today());
+  const doc = semanaDoc(), hojeK = DIAS[(new Date().getDay() + 6) % 7][0], ehEsta = P.semana === segundaDe(today());
+  const ia = doc.ia;
+  return `
+  <h2 class="title">Cardápio da semana</h2>
+  <div class="month-nav"><button class="icon-btn" data-action="card-sem" data-d="-7">‹</button><b>Semana de ${fmtDate(P.semana)}</b><button class="icon-btn" data-action="card-sem" data-d="7">›</button></div>
+  ${DIAS.map(([k, l], i) => { const d = doc.dias?.[k] || {}; return `<div class="card dia-card ${ehEsta && k === hojeK ? 'hoje' : ''}"><div class="dia-head"><b>${l}</b><small>${fmtDate(addDias(P.semana, i))}</small></div>
+    ${REFS.map(([r, rl]) => `<button class="ref" data-action="card-edit" data-dia="${k}" data-ref="${r}"><span>${rl}</span><b>${d[r] ? esc(d[r]) : '<i class="muted">toque para definir</i>'}</b></button>`).join('')}</div>`; }).join('')}
+  <div class="card"><b>Receitas extras / lanches</b><p class="pre">${doc.extras ? esc(doc.extras) : '<span class="muted">Nada ainda.</span>'}</p><button class="btn ghost small" data-action="card-edit" data-dia="extras">Editar</button></div>
+  <div class="card ia-card"><h3>✨ O que comprar para essa semana</h3>
+    ${ia?.itens?.length ? `<p class="muted small">Sugestão da IA (${esc(ia.quando || '')}). Confira antes de comprar.</p>
+      ${ia.porDia?.length ? ia.porDia.map(x => `<p class="ia-dia"><b>${esc(x.dia || '')}:</b> ${esc(x.prato || '')} — <span class="muted">não esqueça ${esc((x.comprar || []).join(', '))}</span></p>`).join('') : ''}
+      <div class="chips wrap">${ia.itens.map(it => `<span class="chip">${esc(it)}</span>`).join('')}</div>
+      ${ia.dica ? `<p class="hint info">${esc(ia.dica)}</p>` : ''}
+      <button class="btn primary full" data-action="ia-lista">Mandar tudo para a lista de compras</button>` : '<p class="muted small">Monte o cardápio e peça para a IA listar os ingredientes. Ela já sabe que vocês não comem carne de porco.</p>'}
+    <button class="btn ${ia?.itens?.length ? 'ghost' : 'primary'} full" data-action="ia-pedir" id="ia-btn">${ia?.itens?.length ? 'Pedir de novo' : 'Pedir sugestões para a IA'}</button></div>`;
+}
+const addDias = (ds, n) => { const d = new Date(ds + 'T12:00'); d.setDate(d.getDate() + n); return isoDate(d); };
+function cardEdit(dia, ref) {
+  const doc = semanaDoc();
+  F = { kind: 'card', dia, ref, txt: dia === 'extras' ? doc.extras || '' : doc.dias?.[dia]?.[ref] || '' };
+  const nome = dia === 'extras' ? 'Receitas extras' : `${DIAS.find(d => d[0] === dia)[1]} · ${REFS.find(r => r[0] === ref)[1]}`;
+  sheet(nome, dia === 'extras' ? area('Receitas, lanches, sobremesas…', 'txt', F.txt, 'maxlength="1500" rows="6"') : fld('O que vai ter', 'txt', F.txt, 'maxlength="120" placeholder="Ex.: Estrogonofe de frango"'),
+    `<button class="btn primary grow" data-action="card-salvar">Salvar</button>`);
+}
+async function cardSalvar() {
+  const doc = structuredClone(semanaDoc()); doc.dias = doc.dias || {};
+  if (F.dia === 'extras') doc.extras = F.txt.slice(0, 1500); else { doc.dias[F.dia] = doc.dias[F.dia] || {}; doc.dias[F.dia][F.ref] = F.txt.trim().slice(0, 120); }
+  doc.em = Date.now();
+  if (await portalSave('cardapio', doc)) closeSheet();
+}
+async function iaPedir() {
+  const doc = semanaDoc();
+  const linhas = DIAS.map(([k, l]) => { const d = doc.dias?.[k] || {}; const p = REFS.map(([r, rl]) => d[r] ? `${rl.slice(2)}: ${d[r]}` : '').filter(Boolean).join('; '); return p ? `${l}: ${p}` : ''; }).filter(Boolean);
+  if (!linhas.length && !doc.extras) return toast('Coloque pelo menos um prato no cardápio.');
+  const naLista = P.compras.filter(c => c.naLista).map(c => c.nome);
+  const prompt = `Você ajuda um casal brasileiro a fazer compras de mercado. Eles NÃO comem carne de porco (nem bacon, linguiça de porco, presunto, pernil, banha). Se algum prato normalmente leva porco, sugira a troca.
+Cardápio da semana:
+${linhas.join('\n')}
+${doc.extras ? 'Receitas extras: ' + doc.extras : ''}
+Já está na lista de compras: ${naLista.join(', ') || 'nada'}.
+Responda SOMENTE em JSON, em português, no formato:
+{"porDia":[{"dia":"Segunda","prato":"...","comprar":["frango","creme de leite"]}],"itens":["lista única e sem repetição dos ingredientes a comprar, com quantidade aproximada para 2 pessoas, sem itens que já estão na lista"],"dica":"uma dica curta"}`;
+  const b = $('#ia-btn'); if (b) { b.disabled = true; b.textContent = 'Pensando…'; }
+  try {
+    const r = await scriptCall('ia', { prompt });
+    let j; try { j = JSON.parse(r.texto.replace(/^```json|```$/g, '').trim()); } catch { throw new Error('A IA respondeu num formato estranho. Tente de novo.'); }
+    const ia = { quando: new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }), modelo: r.modelo,
+      porDia: (j.porDia || []).slice(0, 21).map(x => ({ dia: String(x.dia || '').slice(0, 20), prato: String(x.prato || '').slice(0, 120), comprar: (x.comprar || []).slice(0, 15).map(s => String(s).slice(0, 60)) })),
+      itens: (j.itens || []).slice(0, 60).map(s => String(s).slice(0, 60)), dica: String(j.dica || '').slice(0, 300) };
+    await portalSave('cardapio', { ...structuredClone(doc), ia, em: Date.now() }, 'Sugestões prontas ✨');
+  } catch (e) { toast(e.message || 'A IA não respondeu.', 4500); rerender(); }
+}
+async function iaParaLista() {
+  const ia = semanaDoc().ia; if (!ia?.itens?.length) return;
+  let n = 0;
+  for (const it of ia.itens) {
+    const nome = normNome(it); if (!nome) continue;
+    const ex = P.compras.find(c => c.nome.toLowerCase() === nome.toLowerCase());
+    if (ex?.naLista) continue;
+    await portalSave('compras', ex ? { ...ex, naLista: true, pego: false, pegoPreco: 0, qtd: 1 } : { id: novoId(), nome, unidade: '', preco: 0, naLista: true, qtd: 1, pego: false, pegoPreco: 0, pegoPor: '', hist: [], em: Date.now() });
+    n++;
+  }
+  toast(`${n} ite${n === 1 ? 'm foi' : 'ns foram'} para a lista ✓`);
+}
+
+/* =================== VIAGENS (fora da parte fiscal) =================== */
+function renderViagens() {
+  const g = portalGate(); if (g) return `<h2 class="title">Viagens</h2>${g}`;
+  if (P.viagemAberta) return renderViagem(P.viagens.find(v => v.id === P.viagemAberta));
+  const vs = [...P.viagens].sort((a, b) => (a.ida || '9').localeCompare(b.ida || '9'));
+  return `
+  <h2 class="title">Viagens ✈</h2>
+  <button class="btn primary full" data-action="vg-novo">+ Planejar viagem</button>
+  ${vs.map(v => { const t = (v.gastos || []).reduce((s, x) => s + (x.valor || 0), 0); return `<div class="row" data-action="vg-abrir" data-id="${v.id}"><span class="dir ev">✈</span><span class="row-main"><b>${esc(v.nome)}</b><small>${esc(v.destino || '')}${v.ida ? ' · ' + fmtDate(v.ida) : ''}${v.ida && diasAte(v.ida) > 0 ? ` · faltam ${diasAte(v.ida)} dias` : ''}</small></span><b>${money(t)}</b></div>`; }).join('') || emptyState('Nenhuma viagem planejada ainda.')}
+  <p class="muted small center">Os valores das viagens são só planejamento: não entram nas finanças nem nos relatórios do contador.</p>`;
+}
+function renderViagem(v) {
+  if (!v) { P.viagemAberta = null; return renderViagens(); }
+  const total = (v.gastos || []).reduce((s, x) => s + (x.valor || 0), 0), orc = v.orcamento || 0;
+  return `
+  <button class="btn ghost small" data-action="vg-voltar">‹ Viagens</button>
+  <h2 class="title">${esc(v.nome)}</h2>
+  <p class="muted">${esc(v.destino || '')}${v.ida ? ` · ${fmtDate(v.ida)}${v.volta ? ' a ' + fmtDate(v.volta) : ''}` : ''}</p>
+  <div class="card">${orc ? bar('Previsto x orçamento', total, orc) : `<b>Total previsto: ${money(total)}</b>`}</div>
+  <h3 class="section">Gastos previstos</h3>
+  ${(v.gastos || []).map((x, i) => `<div class="row"><span class="row-main"><b>${esc(x.desc)}</b></span><b>${money(x.valor)}</b><button class="x-inline" data-action="vg-gdel" data-i="${i}">×</button></div>`).join('')}
+  <div class="card add-item"><input id="vg-gdesc" maxlength="60" placeholder="Hotel, passagem, comida…"><input id="vg-gval" inputmode="decimal" placeholder="0,00" style="max-width:100px"><button class="btn primary" data-action="vg-gadd">+</button></div>
+  <h3 class="section">Checklist</h3>
+  ${(v.check || []).map((x, i) => `<label class="row check-row task ${x.ok ? 'done' : ''}"><input type="checkbox" data-input="vg-ck" data-i="${i}" ${x.ok ? 'checked' : ''}><span class="row-main"><b>${esc(x.t)}</b></span><button class="x-inline" data-action="vg-cdel" data-i="${i}">×</button></label>`).join('')}
+  <div class="card add-item"><input id="vg-ctxt" maxlength="80" placeholder="Levar carregador, reservar hotel…"><button class="btn primary" data-action="vg-cadd">+</button></div>
+  <div class="sheet-actions"><button class="btn ghost danger" data-action="vg-del">Apagar viagem</button><button class="btn ghost grow" data-action="vg-editar">Editar dados</button></div>`;
+}
+function vgForm(id) {
+  const v = id ? P.viagens.find(x => x.id === id) : null;
+  F = { kind: 'vg', id: v?.id || null, nome: v?.nome || '', destino: v?.destino || '', ida: v?.ida || '', volta: v?.volta || '', orcamento: v?.orcamento ? (v.orcamento / 100).toFixed(2).replace('.', ',') : '' };
+  sheet(v ? 'Editar viagem' : 'Nova viagem', `${fld('Nome', 'nome', F.nome, 'maxlength="60" placeholder="Ex.: Praia em janeiro"')}${fld('Destino', 'destino', F.destino, 'maxlength="60"')}
+    <div class="grid2">${fld('Ida', 'ida', F.ida, 'type="date"')}${fld('Volta', 'volta', F.volta, 'type="date"')}</div>${fld('Orçamento total (opcional)', 'orcamento', F.orcamento, 'inputmode="decimal" placeholder="0,00"')}`,
+    `<button class="btn primary grow" data-action="vg-salvar">Salvar</button>`);
+}
+async function vgUpd(fn) { const v = structuredClone(P.viagens.find(x => x.id === P.viagemAberta)); if (!v) return; fn(v); v.em = Date.now(); await portalSave('viagens', v); }
+
+/* =================== RELACIONAMENTO =================== */
+function relHead(t) { return `<div class="rel-head"><h2 class="title">${t}</h2></div>`; }
+// Memórias
+function renderMemorias() {
+  const g = portalGate(); if (g) return `<div class="rel">${relHead('Memórias')}${g}</div>`;
+  const ms = [...P.memorias].sort((a, b) => b.data.localeCompare(a.data));
+  const porMes = {}; for (const m of ms) (porMes[m.data.slice(0, 7)] ||= []).push(m);
+  return `<div class="rel">
+  ${relHead('Nossas memórias 💕')}
+  <button class="btn primary full" data-action="mem-novo">+ Guardar um momento</button>
+  ${Object.entries(porMes).map(([mes, l]) => `<h3 class="section">${MESES[+mes.slice(5) - 1]} ${mes.slice(0, 4)}</h3>${l.map(m => `<div class="card mem" data-action="mem-edit" data-id="${m.id}">
+    ${(m.thumbs || []).length ? `<div class="mem-fotos">${m.thumbs.map(t => /^data:image\/(jpeg|png|webp);base64,/.test(t) ? `<img src="${t}" alt="">` : '').join('')}</div>` : ''}
+    <b>${esc(m.titulo)}</b><small>${fmtDateLong(m.data)} · ${esc(m.autor)}</small>${m.texto ? `<p>${esc(m.texto)}</p>` : ''}</div>`).join('')}`).join('') || emptyState('Guardem aqui os momentos especiais de vocês.')}
+  <p class="muted small center">As fotos aparecem em miniatura para os dois. O envio das fotos em tamanho original para o Drive do álbum será ligado quando você me mostrar qual Drive usar — até lá ficam guardadas no celular de quem tirou.</p></div>`;
+}
+async function miniatura(file, max = 360) {
+  const img = await createImageBitmap(file); const s = Math.min(1, max / Math.max(img.width, img.height));
+  const c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.7);
+}
+function memForm(id) {
+  const m = id ? P.memorias.find(x => x.id === id) : null;
+  F = { kind: 'mem', id: m?.id || null, titulo: m?.titulo || '', data: m?.data || today(), texto: m?.texto || '', thumbs: [...(m?.thumbs || [])], novos: [] };
+  drawMem(!!m);
+}
+function drawMem(edit) {
+  sheet(edit ? 'Memória' : 'Novo momento', `${fld('Título', 'titulo', F.titulo, 'maxlength="80" placeholder="Ex.: Nosso primeiro encontro"')}${fld('Dia', 'data', F.data, 'type="date"')}${area('Conte como foi', 'texto', F.texto, 'maxlength="2000" rows="4"')}
+    <div class="mem-fotos edit">${F.thumbs.map((t, i) => `<div><img src="${t}" alt=""><button class="x-inline" data-action="mem-fdel" data-i="${i}">×</button></div>`).join('')}</div>
+    ${F.thumbs.length < 4 ? `<label class="btn ghost full">📷 Adicionar fotos<input type="file" accept="image/*" multiple hidden data-input="mem-fotos"></label>` : ''}`,
+    `${edit ? '<button class="btn ghost danger" data-action="mem-del">Apagar</button>' : ''}<button class="btn primary grow" data-action="mem-salvar">Salvar</button>`);
+}
+async function memSalvar() {
+  if (!F.titulo.trim()) return toast('Dê um título.'); if (!okDate(F.data)) return toast('Data inválida.');
+  const id = F.id || novoId();
+  for (const f of F.novos) { try { await saveFile(f, f.name || 'foto.jpg'); } catch { } }
+  const pend = JSON.parse(localStorage.getItem('cofre:album-pendente') || '[]'); if (F.novos.length) { pend.push({ mem: id, n: F.novos.length, em: Date.now() }); localStorage.setItem('cofre:album-pendente', JSON.stringify(pend.slice(-200))); }
+  if (await portalSave('memorias', { id, titulo: F.titulo.trim().slice(0, 80), data: F.data, texto: F.texto.slice(0, 2000), thumbs: F.thumbs.slice(0, 4), autor: SESSION.user, em: Date.now() }, 'Memória guardada 💕')) closeSheet();
+}
+// Sonhos
+function renderSonhos() {
+  const g = portalGate(); if (g) return `<div class="rel">${relHead('Sonhos')}${g}</div>`;
+  const ab = P.sonhos.filter(s => !s.feito).sort((a, b) => (a.prazo || '9').localeCompare(b.prazo || '9')), fe = P.sonhos.filter(s => s.feito);
+  const row = s => `<label class="row check-row task ${s.feito ? 'done' : ''}"><input type="checkbox" data-input="sonho-ok" data-id="${s.id}" ${s.feito ? 'checked' : ''}><span class="row-main"><b>${s.tipo === 'objetivo' ? '🎯' : '✨'} ${esc(s.texto)}</b><small>${s.prazo ? 'até ' + esc(s.prazo) + ' · ' : ''}${esc(s.autor)}</small></span><button class="x-inline" data-action="sonho-del" data-id="${s.id}">×</button></label>`;
+  return `<div class="rel">
+  ${relHead('Sonhos e objetivos ✨')}
+  <div class="card"><input id="sonho-txt" class="inp" maxlength="140" placeholder="Viajar para…, nossa casa própria, um cachorro…">
+    <div class="chips">${[['sonho', '✨ Sonho'], ['objetivo', '🎯 Objetivo']].map(([k, l]) => `<button class="chip ${(P.sonhoTipo || 'sonho') === k ? 'on' : ''}" data-action="sonho-tipo" data-k="${k}">${l}</button>`).join('')}<input id="sonho-prazo" class="inp small-inp" maxlength="20" placeholder="Prazo (ex.: 2028)"></div>
+    <button class="btn primary full" data-action="sonho-add">Sonhar junto</button></div>
+  ${ab.map(row).join('') || emptyState('Qual é o primeiro sonho de vocês?')}
+  ${fe.length ? `<h3 class="section">Realizados 🎉</h3>${fe.map(row).join('')}` : ''}</div>`;
+}
+// Roletas
+const ROLETA_PADRAO = { encontros: ['Cinema', 'Piquenique', 'Jantar fora', 'Noite de jogos', 'Cozinhar juntos', 'Caminhada ao pôr do sol', 'Sorveteria', 'Maratona de série'], comidas: ['Pizza', 'Hambúrguer', 'Japonesa', 'Açaí', 'Pastel', 'Marmita caseira', 'Esfiha', 'Churrasco'] };
+function roletaOpcoes(t) { const d = P.roletas.find(r => r.id === t); return d?.opcoes?.length ? d.opcoes : ROLETA_PADRAO[t]; }
+function renderRoletas() {
+  const g = portalGate(); if (g) return `<div class="rel">${relHead('Roletas')}${g}</div>`;
+  const t = P.roletaTipo || 'encontros', ops = roletaOpcoes(t);
+  const cores = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)', 'var(--c7)', 'var(--c8)'];
+  const n = ops.length, fatias = ops.map((o, i) => `${cores[i % 8]} ${i * 360 / n}deg ${(i + 1) * 360 / n}deg`).join(',');
+  return `<div class="rel">
+  ${relHead('Roletas 🎡')}
+  <div class="seg"><button class="${t === 'encontros' ? 'on' : ''}" data-action="rol-tipo" data-k="encontros">💑 Encontros</button><button class="${t === 'comidas' ? 'on' : ''}" data-action="rol-tipo" data-k="comidas">🍕 O que pedir</button></div>
+  <div class="roleta-wrap"><div class="seta">▼</div><div class="roleta" id="roleta" style="background:conic-gradient(${fatias});transform:rotate(${P.rolAng || 0}deg)">${ops.map((o, i) => `<span style="transform:translate(-50%,-50%) rotate(${(i + 0.5) * 360 / n}deg) translateY(calc(min(300px, 80vw) * -0.3)) rotate(-90deg)">${esc(o.slice(0, 14))}</span>`).join('')}</div></div>
+  <button class="btn primary full big" data-action="rol-girar">Girar!</button>
+  <div id="rol-res" class="rol-res">${P.rolRes ? `🎉 ${esc(P.rolRes)}` : ''}</div>
+  <h3 class="section">Opções</h3>
+  ${ops.map((o, i) => `<div class="row"><span class="row-main"><b>${esc(o)}</b></span><button class="x-inline" data-action="rol-del" data-i="${i}">×</button></div>`).join('')}
+  <div class="card add-item"><input id="rol-txt" maxlength="40" placeholder="Nova opção"><button class="btn primary" data-action="rol-add">+</button></div></div>`;
+}
+async function rolSalvar(t, ops) { await portalSave('roletas', { id: t, opcoes: ops.slice(0, 24), em: Date.now() }); }
+function rolGirar() {
+  const ops = roletaOpcoes(P.roletaTipo || 'encontros'), n = ops.length;
+  const i = crypto.getRandomValues(new Uint32Array(1))[0] % n;
+  const alvo = 360 - (i + 0.5) * 360 / n;
+  P.rolAng = (Math.ceil((P.rolAng || 0) / 360) + 5) * 360 + alvo;
+  const r = $('#roleta'); if (r) { r.style.transition = 'transform 3.2s cubic-bezier(.17,.67,.2,1)'; r.style.transform = `rotate(${P.rolAng}deg)`; }
+  $('#rol-res').textContent = '';
+  setTimeout(() => { P.rolRes = ops[i]; const e = $('#rol-res'); if (e) e.textContent = '🎉 ' + ops[i]; }, 3300);
+}
+
+/* =================== PERFIL E HUMOR =================== */
+const HUMORES = [
+  ['feliz', '😄', 'Feliz', ['Aproveite e planeje algo gostoso juntos', 'Comemore com ela/ele o que deu certo', 'Elogie — o clima está ótimo para isso']],
+  ['apaixonado', '🥰', 'Apaixonado(a)', ['Retribua o carinho', 'Mande um recado fofo no mural', 'Proponha um encontro']],
+  ['grato', '🙏', 'Grato(a)', ['Compartilhe também algo pelo qual é grato', 'Ouça com atenção', 'Agradeça de volta']],
+  ['animado', '🤩', 'Animado(a)', ['Pergunte o que está deixando assim', 'Entre na empolgação', 'Ajude a planejar']],
+  ['tranquilo', '😌', 'Tranquilo(a)', ['Um momento calmo juntos cai bem', 'Bom dia para conversas importantes', 'Não precisa de nada especial']],
+  ['brincalhao', '😜', 'Brincalhão(ona)', ['Entre na brincadeira', 'Proponha um jogo', 'Ria junto']],
+  ['carente', '🥺', 'Carente', ['Abraço demorado', 'Fique perto, deixe o celular de lado', 'Diga o quanto ela/ele é importante']],
+  ['cansado', '😴', 'Cansado(a)', ['Assuma uma tarefa da casa hoje', 'Deixe descansar sem cobrança', 'Prepare algo para comer']],
+  ['sonolento', '🥱', 'Com sono', ['Evite conversas longas agora', 'Silêncio e um cobertor', 'Deixe dormir um pouco mais']],
+  ['estressado', '😤', 'Estressado(a)', ['Ouça sem tentar resolver na hora', 'Tire uma tarefa das costas dela/dele', 'Ofereça uma pausa: banho, chá, caminhada']],
+  ['ansioso', '😰', 'Ansioso(a)', ['Pergunte se quer falar ou só companhia', 'Respire junto, devagar', 'Ajude a quebrar o problema em passos pequenos']],
+  ['preocupado', '😟', 'Preocupado(a)', ['Pergunte o que está pesando', 'Mostre que estão juntos nisso', 'Não minimize a preocupação']],
+  ['triste', '😢', 'Triste', ['Esteja presente, sem pressa', 'Pergunte como pode ajudar', 'Um abraço vale mais que conselho']],
+  ['chateado', '😞', 'Chateado(a)', ['Pergunte com calma o que aconteceu', 'Dê espaço se ela/ele pedir', 'Evite brincadeiras agora']],
+  ['irritado', '😠', 'Irritado(a)', ['Fale baixo e com calma', 'Dê um tempo antes de discutir', 'Não leve para o pessoal']],
+  ['magoado', '💔', 'Magoado(a)', ['Se foi com você, peça desculpas sinceras', 'Ouça até o fim', 'Mostre com atitudes']],
+  ['sobrecarregado', '🤯', 'Sobrecarregado(a)', ['Divida as tarefas', 'Pergunte o que pode tirar da lista', 'Lembre que não precisa dar conta de tudo']],
+  ['doente', '🤒', 'Indisposto(a)', ['Cuide: água, chá, remédio na hora', 'Assuma a casa hoje', 'Pergunte se precisa de médico']],
+  ['com-fome', '🍔', 'Com fome', ['Comida primeiro, conversa depois', 'Faça ou peça algo gostoso', 'Use a roleta de comidas']],
+  ['entediado', '😑', 'Entediado(a)', ['Gire a roleta de encontros', 'Proponha algo novo', 'Saiam para dar uma volta']],
+  ['saudade', '🥹', 'Com saudade', ['Ligue ou mande áudio', 'Marque um tempo só de vocês', 'Relembre uma memória boa']],
+  ['focado', '🎯', 'Focado(a)', ['Evite interromper', 'Leve um café ou água', 'Comemore depois que terminar']],
+  ['inseguro', '😶', 'Inseguro(a)', ['Reforce o que admira nela/nele', 'Escute sem julgar', 'Mostre que está do lado']],
+  ['confuso', '😵‍💫', 'Confuso(a)', ['Ajude a organizar as ideias', 'Pergunte o que precisa decidir', 'Tenha paciência']],
+];
+const humorDe = k => HUMORES.find(h => h[0] === k);
+function meuPerfil() { return P.perfil.find(p => p.id === SESSION.user) || { id: SESSION.user }; }
+function outroPerfil() { return P.perfil.find(p => p.id === OUTRO()) || { id: OUTRO() }; }
+function dicasOrdenadas(perfilAlvo, hk) {
+  const h = humorDe(hk); if (!h) return [];
+  const votos = (perfilAlvo.votos || {})[hk] || {};
+  return h[3].map((t, i) => ({ t, i, s: Number(votos[i]) || 0 })).sort((a, b) => b.s - a.s);
+}
+function cardHumorOutro() {
+  const o = outroPerfil(), h = humorDe(o.humor);
+  if (!h || !o.humorEm || Date.now() - o.humorEm > 36 * 3600e3) return '';
+  const dicas = dicasOrdenadas(o, o.humor).slice(0, 2);
+  return `<a class="card humor-outro" href="#perfil">${o.foto && /^data:image\/jpeg;base64,/.test(o.foto) ? `<img class="avatar" src="${o.foto}" alt="">` : `<span class="avatar">${h[1]}</span>`}
+    <div><small>${esc(o.nome || OUTRO())} está</small><b>${h[1]} ${h[2]}</b><small class="muted">${dicas.map(d => esc(d.t)).join(' · ')}</small></div></a>`;
+}
+function renderPerfil() {
+  const g = portalGate(); if (g) return `<h2 class="title">Perfil</h2>${g}`;
+  const me = meuPerfil(), o = outroPerfil(), ho = humorDe(o.humor);
+  return `
+  <h2 class="title">Perfil e humor</h2>
+  <div class="card perfil-top">
+    <label class="avatar big">${me.foto && /^data:image\/jpeg;base64,/.test(me.foto) ? `<img src="${me.foto}" alt="">` : '📷'}<input type="file" accept="image/*" hidden data-input="perfil-foto"></label>
+    <div class="grow"><input class="inp" id="perfil-nome" maxlength="30" value="${esc(me.nome || SESSION.user)}"><button class="btn ghost small" data-action="perfil-nome">Salvar nome</button></div>
+  </div>
+  <h3 class="section">Como você está hoje?</h3>
+  <div class="humores">${HUMORES.map(([k, e, l]) => `<button class="humor ${me.humor === k && me.humorEm && Date.now() - me.humorEm < 36 * 3600e3 ? 'on' : ''}" data-action="humor-set" data-k="${k}"><span>${e}</span><small>${l}</small></button>`).join('')}</div>
+  ${ho && o.humorEm && Date.now() - o.humorEm < 36 * 3600e3 ? `<h3 class="section">${esc(o.nome || OUTRO())} está ${ho[1]} ${ho[2]}</h3>
+    <p class="muted small">Dicas — marque o que funcionou. O app aprende e mostra primeiro o que dá certo com ${esc(o.nome || OUTRO())}.</p>
+    ${dicasOrdenadas(o, o.humor).map(d => `<div class="row"><span class="row-main"><b>${esc(d.t)}</b>${d.s ? `<small>funcionou ${d.s}×</small>` : ''}</span><button class="btn ghost small" data-action="dica-voto" data-i="${d.i}" data-v="1">👍</button><button class="btn ghost small" data-action="dica-voto" data-i="${d.i}" data-v="-1">👎</button></div>`).join('')}` : `<p class="muted small">${OUTRO()} ainda não marcou o humor de hoje.</p>`}
+  <div class="card note"><b>Senha</b><p>Por segurança, a senha não pode ser trocada pelo app. Para trocar, peça a quem cuida do servidor (Code.gs + Firebase).</p></div>`;
+}
+
+/* =================== UTILIDADES =================== */
+const UTIL_TIPOS = { wifi: ['📶', 'Wi-Fi'], doc: ['🪪', 'Documento'], assin: ['🔁', 'Assinatura'] };
+function renderUtil() {
+  const g = portalGate(); if (g) return `<h2 class="title">Utilidades</h2>${g}`;
+  const t = P.utilTipo || 'wifi';
+  const itens = P.util.filter(u => u.tipo === t).sort((a, b) => (a.nome || '').localeCompare(b.nome || ''));
+  const totalAss = P.util.filter(u => u.tipo === 'assin').reduce((s, u) => s + (u.valor || 0), 0);
+  return `
+  <h2 class="title">Utilidades</h2>
+  <div class="seg tabs3">${Object.entries(UTIL_TIPOS).map(([k, [ic, l]]) => `<button class="${t === k ? 'on' : ''}" data-action="util-tab" data-k="${k}">${ic} ${l}${k === 'assin' ? 's' : k === 'doc' ? 's' : ''}</button>`).join('')}</div>
+  ${t !== 'assin' ? avisoCifra() : ''}
+  <button class="btn primary full" data-action="util-novo" ${t !== 'assin' && !cifraPronta() ? 'disabled' : ''}>+ Adicionar</button>
+  ${t === 'assin' && itens.length ? `<div class="card"><b>Total por mês: ${money(totalAss)}</b></div>` : ''}
+  ${itens.map(u => { const s = P.plain[u.id];
+    if (t === 'wifi') return `<div class="row"><span class="dir">📶</span><span class="row-main"><b>${esc(s?.rede || '🔒')}</b><small class="secret" data-action="util-ver" data-id="${u.id}">${P.vendo === u.id ? esc(s?.senha || '') : '•••••••• (toque para ver)'}</small></span><button class="btn ghost small" data-action="util-copiar" data-id="${u.id}">Copiar</button><button class="x-inline" data-action="util-edit" data-id="${u.id}">✎</button></div>`;
+    if (t === 'doc') return `<div class="row" data-action="util-edit" data-id="${u.id}"><span class="dir">🪪</span><span class="row-main"><b>${esc(s?.nome || '🔒')}</b><small>${esc(s?.dono || '')}${s?.validade ? ' · vence ' + fmtDate(s.validade) : ''}</small></span></div>`;
+    return `<div class="row" data-action="util-edit" data-id="${u.id}"><span class="dir">🔁</span><span class="row-main"><b>${esc(u.nome)}</b><small>dia ${esc(String(u.dia || '—'))}${u.quem ? ' · ' + esc(u.quem) : ''}</small></span><b>${money(u.valor || 0)}</b></div>`;
+  }).join('') || emptyState('Nada aqui ainda.')}
+  ${t !== 'assin' ? '<p class="muted small center">🔒 Tudo aqui é trancado no celular antes de ir para a internet: só vocês dois conseguem ler.</p>' : ''}
+  ${t === 'doc' ? '<p class="muted small center">Para guardar a FOTO do documento, use Documentos (vai para o seu Drive). Aqui ficam os números e datas.</p>' : ''}`;
+}
+function utilForm(id) {
+  const u = id ? P.util.find(x => x.id === id) : null, t = u?.tipo || P.utilTipo || 'wifi', s = u ? P.plain[u.id] || {} : {};
+  F = { kind: 'util', id: u?.id || null, tipo: t, ...s, nome: t === 'assin' ? u?.nome || '' : s.nome || '', valor: u?.valor ? (u.valor / 100).toFixed(2).replace('.', ',') : '', dia: u?.dia || '', quem: u?.quem || '' };
+  const body = t === 'wifi' ? `${fld('Nome da rede', 'rede', F.rede, 'maxlength="60"')}${fld('Senha', 'senha', F.senha, 'maxlength="100" autocomplete="off"')}${fld('Onde', 'local', F.local, 'maxlength="60" placeholder="Casa, casa da mãe…"')}`
+    : t === 'doc' ? `${fld('Documento', 'nome', F.nome, 'maxlength="60" placeholder="CNH, RG, cartão do SUS, seguro…"')}${fld('De quem', 'dono', F.dono, 'maxlength="30"')}${fld('Número', 'numero', F.numero, 'maxlength="60" autocomplete="off"')}${fld('Validade', 'validade', F.validade, 'type="date"')}${area('Observações', 'obs', F.obs, 'maxlength="500"')}`
+    : `${fld('Serviço', 'nome', F.nome, 'maxlength="40" placeholder="Netflix, Spotify…"')}<div class="grid2">${fld('Valor por mês', 'valor', F.valor, 'inputmode="decimal" placeholder="0,00"')}${fld('Dia da cobrança', 'dia', F.dia, 'inputmode="numeric" maxlength="2"')}</div>${fld('Quem paga', 'quem', F.quem, 'maxlength="20"')}`;
+  sheet((u ? 'Editar ' : 'Novo ') + UTIL_TIPOS[t][1].toLowerCase(), body, `${u ? '<button class="btn ghost danger" data-action="util-del">Apagar</button>' : ''}<button class="btn primary grow" data-action="util-salvar">Salvar</button>`);
+}
+async function utilSalvar() {
+  const id = F.id || novoId();
+  if (F.tipo === 'assin') {
+    if (!F.nome.trim()) return toast('Informe o serviço.'); const v = F.valor ? parseMoney(F.valor) : 0; if (isNaN(v)) return toast('Valor inválido.');
+    if (await portalSave('util', { id, tipo: 'assin', nome: F.nome.trim().slice(0, 40), valor: v, dia: Math.min(31, Math.max(0, parseInt(F.dia) || 0)), quem: (F.quem || '').slice(0, 20), em: Date.now() }, 'Salvo ✓')) closeSheet();
+    return;
+  }
+  const dados = F.tipo === 'wifi' ? { rede: (F.rede || '').slice(0, 60), senha: (F.senha || '').slice(0, 100), local: (F.local || '').slice(0, 60) }
+    : { nome: (F.nome || '').slice(0, 60), dono: (F.dono || '').slice(0, 30), numero: (F.numero || '').slice(0, 60), validade: okDate(F.validade) ? F.validade : '', obs: (F.obs || '').slice(0, 500) };
+  if (!(dados.rede || dados.nome)) return toast('Preencha o nome.');
+  try { const enc = await cifrar(JSON.stringify(dados)); P.plain[id] = dados; if (await portalSave('util', { id, tipo: F.tipo, enc, em: Date.now() }, '🔒 Salvo e trancado ✓')) closeSheet(); }
+  catch (e) { toast(e.message); }
+}
+
+/* =================== HUB: ativa os quadrados =================== */
+const ATIVAR = { _cardapio: ['cardapio', 'Semana e IA'], _viagens: ['viagens', 'Planejar e orçar'], _chat: ['chat', '🔒 Só vocês leem'], _agenda: ['agenda', 'Lembretes e datas'], _memorias: ['memorias', 'Nossos momentos'], _sonhos: ['sonhos', 'Sonhar junto'], _roleta: ['roletas', 'Encontros e comida'], _util: ['util', 'Wi-Fi, docs, assinaturas'] };
+for (const g of HUB) for (const it of g.items) if (ATIVAR[it[0]]) { const [v, sub] = ATIVAR[it[0]]; it[0] = v; it[3] = sub; }
+HUB.find(g => g.sec === 'Utilidades').items.splice(1, 0, ['perfil', '😊', 'Perfil e humor', 'Como você está hoje']);
+const _renderHub = renderHub;
+renderHub = function () {
+  const html = _renderHub();
+  const prox = proximosEventos(7).slice(0, 3);
+  const extra = `${cardHumorOutro()}${!meuPerfil().humorEm || Date.now() - meuPerfil().humorEm > 20 * 3600e3 ? `<a class="card alert soft" href="#perfil"><b>😊 Como você está hoje?</b><span>Marque seu humor para ${OUTRO()} saber</span></a>` : ''}
+  ${prox.length ? `<a class="card" href="#agenda"><small class="muted">Próximos dias</small>${prox.map(({ e, d }) => `<p class="ag-mini">${TIPOS_AG[e.tipo]?.[0] || '📌'} <b>${esc(e.titulo)}</b> · ${diasAte(d) === 0 ? 'hoje' : diasAte(d) === 1 ? 'amanhã' : fmtDate(d)}${e.hora ? ' ' + esc(e.hora) : ''}</p>`).join('')}</a>` : ''}`;
+  return html.replace('<h3 class="section">Finanças</h3>', extra + '<h3 class="section">Finanças</h3>');
+};
+VIEWS.hub = renderHub;
+
+/* =================== Ações =================== */
+const _portalAction = portalAction;
+portalAction = async function (a, d) {
+  if (await _portalAction(a, d)) return true;
+  switch (a) {
+    case 'chat-enviar': await chatEnviar(); return true;
+    case 'f-chip': F[d.g] = d.k; $$(`[data-action=f-chip][data-g=${d.g}]`).forEach(b => b.classList.toggle('on', b.dataset.k === d.k)); return true;
+    case 'ag-novo': agForm(null); return true;
+    case 'ag-edit': agForm(d.id); return true;
+    case 'ag-salvar': await agSalvar(); return true;
+    case 'ag-del': if (confirm('Apagar da agenda?')) { const id = F.id; closeSheet(); await portalDelete('agenda', id); } return true;
+    case 'card-sem': P.semana = addDias(P.semana || segundaDe(today()), +d.d); rerender(); return true;
+    case 'card-edit': cardEdit(d.dia, d.ref); return true;
+    case 'card-salvar': await cardSalvar(); return true;
+    case 'ia-pedir': await iaPedir(); return true;
+    case 'ia-lista': await iaParaLista(); return true;
+    case 'vg-novo': vgForm(null); return true;
+    case 'vg-abrir': P.viagemAberta = d.id; rerender(); return true;
+    case 'vg-voltar': P.viagemAberta = null; rerender(); return true;
+    case 'vg-editar': vgForm(P.viagemAberta); return true;
+    case 'vg-salvar': {
+      if (!F.nome.trim()) { toast('Dê um nome à viagem.'); return true; }
+      const orc = F.orcamento ? parseMoney(F.orcamento) : 0; if (isNaN(orc)) { toast('Orçamento inválido.'); return true; }
+      const v = F.id ? structuredClone(P.viagens.find(x => x.id === F.id)) : { id: novoId(), gastos: [], check: [] };
+      Object.assign(v, { nome: F.nome.trim().slice(0, 60), destino: F.destino.slice(0, 60), ida: okDate(F.ida) ? F.ida : '', volta: okDate(F.volta) ? F.volta : '', orcamento: orc, em: Date.now() });
+      if (await portalSave('viagens', v)) { closeSheet(); P.viagemAberta = v.id; rerender(); }
+      return true;
+    }
+    case 'vg-del': if (confirm('Apagar esta viagem?')) { const id = P.viagemAberta; P.viagemAberta = null; await portalDelete('viagens', id); } return true;
+    case 'vg-gadd': { const ds = $('#vg-gdesc').value.trim(), v = parseMoney($('#vg-gval').value); if (!ds || !v || isNaN(v)) { toast('Descreva e informe o valor.'); return true; } await vgUpd(x => (x.gastos = x.gastos || []).push({ desc: ds.slice(0, 60), valor: v })); return true; }
+    case 'vg-gdel': await vgUpd(x => x.gastos.splice(+d.i, 1)); return true;
+    case 'vg-cadd': { const t = $('#vg-ctxt').value.trim(); if (!t) return true; await vgUpd(x => (x.check = x.check || []).push({ t: t.slice(0, 80), ok: false })); return true; }
+    case 'vg-cdel': await vgUpd(x => x.check.splice(+d.i, 1)); return true;
+    case 'mem-novo': memForm(null); return true;
+    case 'mem-edit': memForm(d.id); return true;
+    case 'mem-fdel': F.thumbs.splice(+d.i, 1); drawMem(!!F.id); return true;
+    case 'mem-salvar': await memSalvar(); return true;
+    case 'mem-del': if (confirm('Apagar esta memória?')) { const id = F.id; closeSheet(); await portalDelete('memorias', id); } return true;
+    case 'sonho-tipo': P.sonhoTipo = d.k; $$('[data-action=sonho-tipo]').forEach(b => b.classList.toggle('on', b.dataset.k === d.k)); return true;
+    case 'sonho-add': { const t = $('#sonho-txt').value.trim(); if (!t) { toast('Escreva o sonho.'); return true; } await portalSave('sonhos', { id: novoId(), texto: t.slice(0, 140), tipo: P.sonhoTipo || 'sonho', prazo: $('#sonho-prazo').value.trim().slice(0, 20), feito: false, autor: SESSION.user, em: Date.now() }, 'Sonho guardado ✨'); return true; }
+    case 'sonho-del': if (confirm('Apagar este sonho?')) await portalDelete('sonhos', d.id); return true;
+    case 'rol-tipo': P.roletaTipo = d.k; P.rolRes = ''; P.rolAng = 0; rerender(); return true;
+    case 'rol-girar': rolGirar(); return true;
+    case 'rol-add': { const t = $('#rol-txt').value.trim(); if (!t) return true; const tp = P.roletaTipo || 'encontros'; await rolSalvar(tp, [...roletaOpcoes(tp), t.slice(0, 40)]); return true; }
+    case 'rol-del': { const tp = P.roletaTipo || 'encontros', ops = [...roletaOpcoes(tp)]; if (ops.length <= 2) { toast('A roleta precisa de pelo menos 2 opções.'); return true; } ops.splice(+d.i, 1); await rolSalvar(tp, ops); return true; }
+    case 'humor-set': try { await fsMerge('perfil', SESSION.user, { humor: d.k, humorEm: Date.now() }); await portalLoad(true); toast(`${humorDe(d.k)[1]} ${OUTRO()} vai ver no Portal`); } catch (e) { toast('Não salvou: ' + e.message); } return true;
+    case 'perfil-nome': { const n = $('#perfil-nome').value.trim().slice(0, 30); if (!n) return true; try { await fsMerge('perfil', SESSION.user, { nome: n }); await portalLoad(true); toast('Nome salvo ✓'); } catch (e) { toast(e.message); } return true; }
+    case 'dica-voto': {
+      const o = outroPerfil(), hk = o.humor; const votos = structuredClone(o.votos || {}); votos[hk] = votos[hk] || {}; votos[hk][d.i] = (Number(votos[hk][d.i]) || 0) + (+d.v);
+      try { await fsMerge('perfil', OUTRO(), { votos }); await portalLoad(true); toast(+d.v > 0 ? 'Anotado: isso funciona 💚' : 'Anotado: melhor evitar'); } catch (e) { toast(e.message); } return true;
+    }
+    case 'util-tab': P.utilTipo = d.k; P.vendo = null; rerender(); return true;
+    case 'util-novo': utilForm(null); return true;
+    case 'util-edit': utilForm(d.id); return true;
+    case 'util-ver': P.vendo = P.vendo === d.id ? null : d.id; rerender(); clearTimeout(P.vendoT); P.vendoT = setTimeout(() => { P.vendo = null; if (curView() === 'util') rerender(); }, 20000); return true;
+    case 'util-copiar': { const s = P.plain[d.id]?.senha; if (s) { try { await navigator.clipboard.writeText(s); toast('Senha copiada ✓'); } catch { toast('Não deu para copiar.'); } } return true; }
+    case 'util-salvar': await utilSalvar(); return true;
+    case 'util-del': if (confirm('Apagar este item?')) { const id = F.id; closeSheet(); await portalDelete('util', id); } return true;
+  }
+  return false;
+};
+const _portalInput = portalInput;
+portalInput = async function (k, el) {
+  if (await _portalInput(k, el)) return true;
+  if (k === 'sonho-ok') { const s = P.sonhos.find(x => x.id === el.dataset.id); if (s) await portalSave('sonhos', { ...s, feito: el.checked }, el.checked ? 'Realizado! 🎉' : ''); return true; }
+  if (k === 'vg-ck') { await vgUpd(x => { x.check[+el.dataset.i].ok = el.checked; }); return true; }
+  if (k === 'mem-fotos') {
+    for (const f of [...el.files].slice(0, 4 - F.thumbs.length)) { if (!/^image\//.test(f.type) || f.size > 25e6) continue; try { F.thumbs.push(await miniatura(f)); F.novos.push(f); } catch { } }
+    drawMem(!!F.id); return true;
+  }
+  if (k === 'perfil-foto') {
+    const f = el.files[0]; if (!f || !/^image\//.test(f.type)) return true;
+    try { const foto = await miniatura(f, 160); await fsMerge('perfil', SESSION.user, { foto }); await portalLoad(true); toast('Foto atualizada ✓'); } catch (e) { toast('Não salvou a foto.'); }
+    return true;
+  }
+  return false;
+};
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Enter' && !ev.shiftKey && ev.target.id === 'chat-txt') { ev.preventDefault(); chatEnviar(); }
+});
