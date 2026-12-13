@@ -2198,6 +2198,7 @@ function renderCardapio() {
   ${DIAS.map(([k, l], i) => { const d = doc.dias?.[k] || {}; return `<div class="card dia-card ${ehEsta && k === hojeK ? 'hoje' : ''}"><div class="dia-head"><b>${l}</b><small>${fmtDate(addDias(P.semana, i))}</small></div>
     ${REFS.map(([r, rl]) => `<button class="ref" data-action="card-edit" data-dia="${k}" data-ref="${r}"><span>${rl}</span><b>${d[r] ? esc(d[r]) : '<i class="muted">toque para definir</i>'}</b></button>`).join('')}</div>`; }).join('')}
   <div class="card"><b>Receitas extras / lanches</b><p class="pre">${doc.extras ? esc(doc.extras) : '<span class="muted">Nada ainda.</span>'}</p><button class="btn ghost small" data-action="card-edit" data-dia="extras">Editar</button></div>
+  ${blocoComOQueTenho()}
   <div class="card ia-card"><h3>✨ O que comprar para essa semana</h3>
     ${ia?.itens?.length ? `<p class="muted small">Sugestão da IA (${esc(ia.quando || '')}). Confira antes de comprar.</p>
       ${ia.porDia?.length ? ia.porDia.map(x => `<p class="ia-dia"><b>${esc(x.dia || '')}:</b> ${esc(x.prato || '')} — <span class="muted">não esqueça ${esc((x.comprar || []).join(', '))}</span></p>`).join('') : ''}
@@ -2600,3 +2601,77 @@ async function verFotoAlbum(memId, i) {
 }
 const _portalStart2 = portalStart;
 portalStart = function () { _portalStart2(); setTimeout(albumSync, 8000); setInterval(() => { if (document.visibilityState === 'visible') albumSync(); }, 120000); };
+
+/* ---------- "O que dá pra fazer hoje?" — receitas com o que tem em casa ---------- */
+P.tenho = { refeicao: 'almoco', ingredientes: (() => { try { return localStorage.getItem('cofre:tenho') || ''; } catch { return ''; } })(), res: null, carregando: false };
+const REF_TENHO = [['cafe', '☕ Café'], ['almoco', '🍛 Almoço'], ['lanche', '🥪 Lanche'], ['janta', '🌙 Janta']];
+function blocoComOQueTenho() {
+  const t = P.tenho, r = t.res;
+  return `<div class="card ia-card tenho"><h3>🧑‍🍳 O que dá pra fazer hoje?</h3>
+    <p class="muted small">Escreva o que tem em casa e a IA monta receitas com isso. Sem carne de porco.</p>
+    <textarea id="tenho-txt" class="inp" rows="3" maxlength="800" placeholder="Ex.: frango, arroz, batata, cebola, creme de leite, ovos">${esc(t.ingredientes)}</textarea>
+    <div class="chips wrap">${REF_TENHO.map(([k, l]) => `<button class="chip ${t.refeicao === k ? 'on' : ''}" data-action="tenho-ref" data-k="${k}">${l}</button>`).join('')}</div>
+    <button class="btn primary full" data-action="tenho-pedir" ${t.carregando ? 'disabled' : ''}>${t.carregando ? 'Pensando…' : 'Ver o que dá pra fazer'}</button>
+    ${r?.receitas?.length ? r.receitas.map((x, i) => `<div class="receita">
+      <b>${esc(x.nome)}</b><small class="muted">${esc(x.tempo || '')}${x.dificuldade ? ' · ' + esc(x.dificuldade) : ''}</small>
+      ${x.usa?.length ? `<p class="small">✅ Usa: ${esc(x.usa.join(', '))}</p>` : ''}
+      ${x.falta?.length ? `<p class="small">🛒 Falta: ${esc(x.falta.join(', '))}</p>` : '<p class="small">👌 Dá pra fazer só com o que tem</p>'}
+      ${x.passos?.length ? `<details><summary>Modo de preparo</summary><ol>${x.passos.map(p => `<li>${esc(p)}</li>`).join('')}</ol></details>` : ''}
+      <div class="row-btns"><button class="btn small primary" data-action="tenho-usar" data-i="${i}">Colocar no cardápio de hoje</button>${x.falta?.length ? `<button class="btn small ghost" data-action="tenho-falta" data-i="${i}">Faltantes → lista</button>` : ''}</div>
+    </div>`).join('') : ''}
+  </div>`;
+}
+async function tenhoPedir() {
+  const t = P.tenho; t.ingredientes = ($('#tenho-txt')?.value || '').trim().slice(0, 800);
+  try { localStorage.setItem('cofre:tenho', t.ingredientes); } catch { }
+  if (!t.ingredientes) return toast('Escreva o que tem em casa.');
+  const ref = REF_TENHO.find(r => r[0] === t.refeicao)[1].slice(2);
+  const prompt = `Você é uma cozinheira brasileira prática ajudando um casal (2 pessoas). Eles NÃO comem carne de porco (nem bacon, linguiça de porco, presunto, pernil, banha) — nunca sugira nada com porco.
+Ingredientes que eles têm em casa: ${t.ingredientes}.
+Refeição: ${ref}.
+Sugira até 3 receitas caseiras e simples, priorizando as que usam SÓ o que eles têm (pode considerar que têm sal, óleo, água, alho e temperos básicos). Se uma receita precisar de algo a mais, liste em "falta".
+Responda SOMENTE em JSON, em português, assim:
+{"receitas":[{"nome":"...","tempo":"30 min","dificuldade":"fácil","usa":["frango","batata"],"falta":[],"passos":["passo curto 1","passo curto 2"]}]}`;
+  t.carregando = true; rerender();
+  try {
+    const r = await scriptCall('ia', { prompt });
+    let j; try { j = JSON.parse(String(r.texto).replace(/^```json|```$/g, '').trim()); } catch { throw new Error('A IA respondeu num formato estranho. Tente de novo.'); }
+    t.res = { receitas: (j.receitas || []).slice(0, 3).map(x => ({ nome: String(x.nome || '').slice(0, 80), tempo: String(x.tempo || '').slice(0, 20), dificuldade: String(x.dificuldade || '').slice(0, 20),
+      usa: (x.usa || []).slice(0, 15).map(v => String(v).slice(0, 40)), falta: (x.falta || []).slice(0, 10).map(v => String(v).slice(0, 40)), passos: (x.passos || []).slice(0, 12).map(v => String(v).slice(0, 220)) })).filter(x => x.nome) };
+    if (!t.res.receitas.length) toast('A IA não achou receitas. Tente com mais ingredientes.');
+  } catch (e) { toast(e.message || 'A IA não respondeu.', 4500); }
+  finally { t.carregando = false; rerender(); }
+}
+async function tenhoUsar(i) {
+  const x = P.tenho.res?.receitas?.[i]; if (!x) return;
+  const hoje = today(), seg = segundaDe(hoje), diaK = DIAS[(new Date().getDay() + 6) % 7][0];
+  const ref = P.tenho.refeicao === 'lanche' ? null : P.tenho.refeicao;
+  const id = 'sem-' + seg, doc = structuredClone(P.cardapio.find(c => c.id === id) || { id, dias: {}, extras: '', ia: null });
+  doc.dias = doc.dias || {};
+  if (ref) { doc.dias[diaK] = doc.dias[diaK] || {}; doc.dias[diaK][ref] = x.nome.slice(0, 120); }
+  else doc.extras = ((doc.extras ? doc.extras + '\n' : '') + 'Lanche: ' + x.nome).slice(0, 1500);
+  doc.em = Date.now();
+  P.semana = seg;
+  await portalSave('cardapio', doc, `${x.nome} no cardápio de hoje ✓`);
+}
+async function tenhoFalta(i) {
+  const x = P.tenho.res?.receitas?.[i]; if (!x?.falta?.length) return; let n = 0;
+  for (const it of x.falta) {
+    const nome = normNome(it); if (!nome) continue;
+    const ex = P.compras.find(c => c.nome.toLowerCase() === nome.toLowerCase()); if (ex?.naLista) continue;
+    await portalSave('compras', ex ? { ...ex, naLista: true, pego: false, pegoPreco: 0, qtd: 1 } : { id: novoId(), nome, unidade: '', preco: 0, naLista: true, qtd: 1, pego: false, pegoPreco: 0, pegoPor: '', hist: [], em: Date.now() }); n++;
+  }
+  toast(`${n} ite${n === 1 ? 'm foi' : 'ns foram'} para a lista ✓`);
+}
+const _portalAction3 = portalAction;
+portalAction = async function (a, d) {
+  if (await _portalAction3(a, d)) return true;
+  switch (a) {
+    case 'tenho-ref': P.tenho.ingredientes = $('#tenho-txt')?.value ?? P.tenho.ingredientes; P.tenho.refeicao = d.k; $$('[data-action=tenho-ref]').forEach(b => b.classList.toggle('on', b.dataset.k === d.k)); return true;
+    case 'tenho-pedir': await tenhoPedir(); return true;
+    case 'tenho-usar': await tenhoUsar(+d.i); return true;
+    case 'tenho-falta': await tenhoFalta(+d.i); return true;
+  }
+  return false;
+};
+document.addEventListener('input', ev => { if (ev.target.id === 'tenho-txt') P.tenho.ingredientes = ev.target.value; });

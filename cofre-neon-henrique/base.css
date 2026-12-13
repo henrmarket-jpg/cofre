@@ -304,3 +304,7 @@ em.in{background:var(--in)}em.out{background:var(--out)}em.ev{background:var(--e
 a.card,a.card *{text-decoration:none;color:inherit}
 .roleta span{left:50%;top:50%;width:auto;margin:0;max-width:34%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transform-origin:center}
 .foto-grande{width:100%;border-radius:14px;display:block}
+.receita{border-top:1px dashed var(--line);padding:10px 0;display:flex;flex-direction:column;gap:4px}
+.receita p{margin:0}.receita details{font-size:.88rem}.receita ol{margin:6px 0 0;padding-left:20px}
+.row-btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
+.tenho textarea{margin:6px 0}
