@@ -194,3 +194,33 @@ em.in{background:var(--in)}em.out{background:var(--out)}em.ev{background:var(--e
 .pass-row input:disabled{opacity:.5}
 .eye{width:50px;border-radius:14px;border:1px solid var(--line);background:var(--surface);cursor:pointer;font-size:1.1rem}
 #login-msg{min-height:1.4em;margin-top:8px}
+
+/* conta, folha, gastos */
+:root{--c1:#3b82f6;--c2:#f59e0b;--c3:#10b981;--c4:#ef4444;--c5:#8b5cf6;--c6:#ec4899;--c7:#14b8a6;--c8:#94a3b8}
+.theme-neon{--c1:#22ff88;--c2:#00d4ff;--c3:#ffd400;--c4:#ff4d8d;--c5:#a970ff;--c6:#ff8a00;--c7:#7dffcf;--c8:#5b6b73}
+.theme-sakura{--c1:#ff5f9e;--c2:#ffa8c5;--c3:#b48cf2;--c4:#7cc6f2;--c5:#ffcf70;--c6:#8fd9a8;--c7:#ff8a7a;--c8:#c9a9b6}
+.acc-card{display:flex;flex-direction:column;gap:4px;text-align:left;width:100%}
+.acc-card.empty-acc{cursor:pointer;border:1px dashed var(--primary)}
+.acc-top{display:flex;justify-content:space-between;align-items:center;font-size:.85rem;opacity:.8}
+.acc-bal{font-size:clamp(1.5rem,8vw,2.1rem);display:block;min-width:0;overflow-wrap:anywhere}
+.icon-btn.small{width:32px;height:32px;font-size:.9rem}
+.btn.small{padding:8px 12px;font-size:.85rem}
+.btn.full{width:100%;margin-top:6px}
+.folha .check-row{display:flex;align-items:center;gap:10px;cursor:pointer}
+.folha .check-row input{width:20px;height:20px;flex:none;accent-color:var(--primary)}
+.folha-add{display:flex;gap:6px;margin-top:10px}
+.folha-add select{flex:1.4;min-width:0}.folha-add input{flex:1;min-width:0}
+.folha-sum{display:flex;flex-direction:column;gap:2px;margin-top:10px;padding:10px;border-radius:12px;background:var(--surface);border:1px solid var(--line);font-size:.9rem}
+.x-inline{border:0;background:none;color:inherit;font-size:1.3rem;cursor:pointer;padding:0 6px}
+.gastos{display:flex;flex-direction:column;align-items:center;gap:12px}
+.donut{width:min(220px,70vw);height:auto}
+.donut-l{font-size:11px;fill:currentColor;opacity:.6}.donut-v{font-size:15px;font-weight:700;fill:currentColor}
+.donut-empty{padding:40px 0;opacity:.6}
+.g-legend{list-style:none;margin:0;padding:0;width:100%;display:flex;flex-direction:column;gap:6px}
+.g-legend li{display:grid;grid-template-columns:14px 1fr auto 40px;gap:8px;align-items:center;font-size:.9rem}
+.g-legend i{width:12px;height:12px;border-radius:4px}
+.g-legend small{text-align:right;opacity:.6}
+.gdays{width:100%;height:110px;display:block}
+.gbar{fill:var(--c1);opacity:.85}.gbar.sel{fill:var(--c2);opacity:1}
+.gdays-axis{display:flex;justify-content:space-between;font-size:.75rem;opacity:.6}
+.center{text-align:center}

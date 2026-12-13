@@ -41,18 +41,32 @@ const ORIGENS = [
 
 const CATEGORIAS = [
   { k: 'mercado',   label: 'Mercado' },
+  { k: 'alimentacao', label: 'Alimentação fora' },
   { k: 'contas',    label: 'Contas da casa' },
   { k: 'saude',     label: 'Saúde', cpf: true },
   { k: 'educacao',  label: 'Educação', cpf: true },
   { k: 'transporte',label: 'Moto / transporte' },
   { k: 'casa',      label: 'Casa' },
   { k: 'lazer',     label: 'Lazer' },
+  { k: 'roupas',    label: 'Roupas / beleza' },
+  { k: 'pets',      label: 'Pets' },
+  { k: 'assinaturas', label: 'Assinaturas' },
   { k: 'evento',    label: 'Evento / churrasco' },
   { k: 'reforco',   label: 'Gasto do reforço' },
-  { k: 'transfer',  label: 'Transferência entre nós', nat: 'naoRenda' },
-  { k: 'emprestimo',label: 'Devolução de empréstimo', nat: 'naoRenda' },
+  { k: 'impostos',  label: 'INSS / impostos', noNota: true },
+  { k: 'fatura',    label: 'Fatura do cartão', nat: 'naoRenda', noNota: true, noGasto: true, noSoma: true },
+  { k: 'transfer',  label: 'Transferência entre nós', nat: 'naoRenda', noNota: true, noGasto: true },
+  { k: 'emprestimo',label: 'Devolução de empréstimo', nat: 'naoRenda', noNota: true, noGasto: true },
   { k: 'outros',    label: 'Outros' },
 ];
+
+const PAGAMENTOS = [
+  { k: 'pix', label: 'Pix' }, { k: 'debito', label: 'Débito' }, { k: 'credito', label: 'Crédito' },
+  { k: 'dinheiro', label: 'Dinheiro' }, { k: 'boleto', label: 'Boleto' },
+  { k: 'folha', label: 'Convênio / desconto em folha' }, { k: 'outro', label: 'Outro' },
+];
+const pagDe = k => PAGAMENTOS.find(p => p.k === k);
+const DESCONTOS_HOLERITE = [['INSS', 'impostos'], ['IRRF (imposto de renda)', 'impostos'], ['Vale-transporte', 'transporte'], ['Plano de saúde', 'saude'], ['Outro desconto', 'outros']];
 
 const DOC_CATS = [
   { k: 'pensao',   label: 'Pensão (decisão / acordo)', forever: true },
@@ -195,12 +209,12 @@ async function openFile(id) {
 }
 
 /* ---------- Navegação ---------- */
-const VIEWS = { inicio: renderHome, lancamentos: renderList, calendario: renderCalendar, eventos: renderEvents, mais: renderMore, documentos: renderDocs, relatorios: renderReports, config: renderConfig };
+const VIEWS = { inicio: renderHome, lancamentos: renderList, gastos: renderGastos, calendario: renderCalendar, eventos: renderEvents, mais: renderMore, documentos: renderDocs, relatorios: renderReports, config: renderConfig };
 function route() {
   if (!DB || !SESSION.user) return;
   const v = (location.hash.slice(1) || 'inicio').split('/')[0];
   const fn = VIEWS[v] || renderHome;
-  $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.view === v || (a.dataset.view === 'mais' && ['documentos', 'relatorios', 'config', 'mais'].includes(v))));
+  $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.view === v || (a.dataset.view === 'mais' && ['documentos', 'relatorios', 'config', 'mais', 'eventos'].includes(v))));
   $('#view').innerHTML = fn();
   $('#view').scrollTop = 0; window.scrollTo(0, 0);
   hydrateThumbs();
@@ -218,16 +232,17 @@ function resumo(list) {
   const r = { in: 0, out: 0, trib: 0, isento: 0, reembolso: 0, naoRenda: 0, revisar: 0, nRevisar: 0 };
   for (const e of list) {
     if (e.type === 'in') { r.in += e.amount; const n = natDe(e); r[n] = (r[n] || 0) + e.amount; if (n === 'revisar') r.nRevisar++; }
-    else r.out += e.amount;
+    else if (!categoriaDe(e.category)?.noSoma) r.out += e.amount;
   }
   return r;
 }
 function faltando(e) {
   const slots = (e.attachments || []).map(a => a.slot);
   if (e.type === 'in') return slots.includes('comprovante') ? [] : ['comprovante'];
-  const f = [];
-  if (!slots.includes('nota') && !e.nfce) f.push('nota');
-  if (!slots.includes('pagamento')) f.push('pagamento');
+  const f = [], cat = categoriaDe(e.category);
+  if (!cat?.noNota && !slots.includes('nota') && !e.nfce) f.push('nota');
+  const needPay = !e.payMethod || ['pix', 'debito', 'boleto', 'outro'].includes(e.payMethod);
+  if (needPay && !slots.includes('pagamento')) f.push('pagamento');
   return f;
 }
 const pendentes = () => S.entries.filter(e => faltando(e).length);
@@ -254,6 +269,7 @@ function renderHome() {
     <p class="hello">Olá, ${esc(CFG.owner)}</p>
     <h1>${esc(CFG.name)}</h1>
   </header>
+  ${accountCard()}
   ${monthNav(S.month, 'home-month')}
   <section class="cards3">
     <div class="card stat in"><span>Entrou</span><b>${money(r.in)}</b></div>
@@ -275,6 +291,7 @@ function renderHome() {
   ${pend ? `<button class="card alert" data-action="go-pend"><b>${pend} lançamento${pend > 1 ? 's' : ''} sem comprovante</b><span>Toque para ver e anexar</span></button>` : ''}
   ${r.nRevisar ? `<div class="card alert soft"><b>${r.nRevisar} entrada${r.nRevisar > 1 ? 's' : ''} para revisar com contador neste mês</b></div>` : ''}
   ${venc ? `<button class="card alert soft" data-action="review-discard"><b>${venc} item${venc > 1 ? 's' : ''} já pode${venc > 1 ? 'm' : ''} ser descartado${venc > 1 ? 's' : ''}</b><span>Revisar com calma</span></button>` : ''}
+  ${(() => { const fp = S.entries.filter(e => e.payMethod === 'folha' && e.folhaStatus !== 'descontado'); return fp.length ? `<div class="card alert soft"><b>Convênio a descontar: ${money(fp.reduce((s, e) => s + e.amount, 0))}</b><span>${fp.length} compra${fp.length > 1 ? 's' : ''}. Marque no lançamento do próximo salário.</span></div>` : ''; })()}
   ${driveCard(days)}
   ${!S.entries.length ? emptyState('Nenhum lançamento ainda. Toque no + para começar.') : ''}
   `;
@@ -286,7 +303,7 @@ function entryRow(e) {
   const nat = natDe(e), f = faltando(e).length, n = (e.attachments || []).length + (e.nfce ? 1 : 0);
   return `<button class="row" data-action="edit-entry" data-id="${e.id}">
     <span class="dir ${e.type}">${e.type === 'in' ? '▲' : '▼'}</span>
-    <span class="row-main"><b>${esc(tituloDe(e))}</b><small>${fmtDate(e.date)} · <span class="badge nat-${nat}">${NATUREZAS[nat].short}</span>${e.eventId ? ' · ' + esc(S.events.find(v => v.id === e.eventId)?.name || '') : ''}</small></span>
+    <span class="row-main"><b>${esc(tituloDe(e))}</b><small>${fmtDate(e.date)} · <span class="badge nat-${nat}">${NATUREZAS[nat].short}</span>${e.payMethod === 'folha' ? (e.folhaStatus === 'descontado' ? ' · <span class="badge">descontado</span>' : ' · <span class="badge nat-revisar">a descontar</span>') : e.payMethod ? ' · ' + esc(pagDe(e.payMethod)?.label || '') : ''}${e.eventId ? ' · ' + esc(S.events.find(v => v.id === e.eventId)?.name || '') : ''}</small></span>
     <span class="row-end"><b class="${e.type}">${e.type === 'in' ? '+' : '−'}${money(e.amount)}</b><small class="${f ? 'miss' : 'ok'}">${f ? 'falta comprovante' : '📎 ' + n}</small></span>
   </button>`;
 }
@@ -359,6 +376,8 @@ function renderEvents() {
 function renderMore() {
   return `
   <h2 class="title">Mais</h2>
+  <a class="row" href="#eventos"><span class="dir ev">★</span><span class="row-main"><b>Eventos</b><small>Rachas, vaquinhas, churrascos</small></span></a>
+  <button class="row" data-action="acc-open"><span class="dir doc">$</span><span class="row-main"><b>Minha conta e rendimento</b><small>Saldo, % do CDI e ajustes</small></span></button>
   <a class="row" href="#documentos"><span class="dir doc">▤</span><span class="row-main"><b>Documentos</b><small>Pensão, IR, contratos, moto…</small></span></a>
   <a class="row" href="#relatorios"><span class="dir doc">▥</span><span class="row-main"><b>Relatórios</b><small>Resumo, planilha e pacote para o contador</small></span></a>
   <a class="row" href="#config"><span class="dir doc">⚙</span><span class="row-main"><b>Configurações</b><small>Senha, Google Drive, backup, descarte</small></span></a>
@@ -447,6 +466,171 @@ function renderConfig() {
   `;
 }
 
+
+/* ---------- Conta e rendimento (CDI) ---------- */
+function getAcc() { try { return JSON.parse(setting('account') || 'null'); } catch { return null; } }
+function setAcc(a, fromSync) { setting('account', JSON.stringify(a)); if (!fromSync) markDirty(); }
+function cleanAccount(a) {
+  if (!a || typeof a !== 'object' || !okDate(a.startDate) || !Number.isFinite(a.startBalance)) return null;
+  return {
+    name: String(a.name || 'Conta').slice(0, 40), startDate: a.startDate, startBalance: Math.round(a.startBalance), setAt: Number(a.setAt) || 0,
+    pct: Math.min(300, Math.max(0, Number(a.pct) || 0)),
+    rates: (Array.isArray(a.rates) ? a.rates : []).filter(r => r && okDate(r.from) && Number.isFinite(r.cdi)).map(r => ({ from: r.from, cdi: Math.min(100, Math.max(0, r.cdi)) })),
+    adjustments: (Array.isArray(a.adjustments) ? a.adjustments : []).filter(x => x && okId(x.id) && okDate(x.date) && Number.isFinite(x.amount)).map(x => ({ id: x.id, date: x.date, amount: Math.round(x.amount), motivo: String(x.motivo || '').slice(0, 60), real: Math.round(Number(x.real) || 0), at: Number(x.at) || 0 })),
+    updatedAt: Number(a.updatedAt) || 0,
+  };
+}
+const _hol = {};
+function feriados(y) {
+  if (_hol[y]) return _hol[y];
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const mes = Math.floor((h + l - 7 * m + 114) / 31), dia = ((h + l - 7 * m + 114) % 31) + 1;
+  const pascoa = new Date(y, mes - 1, dia), rel = n => isoDate(new Date(y, mes - 1, dia + n));
+  return (_hol[y] = new Set([`${y}-01-01`, `${y}-04-21`, `${y}-05-01`, `${y}-09-07`, `${y}-10-12`, `${y}-11-02`, `${y}-11-15`, `${y}-11-20`, `${y}-12-25`, rel(-48), rel(-47), rel(-2), rel(60)]));
+}
+function diaUtil(ds) { const [y, m, d] = ds.split('-').map(Number); const w = new Date(y, m - 1, d).getDay(); return w !== 0 && w !== 6 && !feriados(y).has(ds); }
+function cdiEm(acc, ds) { let v = acc.rates[0]?.cdi || 0; for (const r of acc.rates) if (r.from <= ds) v = r.cdi; return v; }
+function fluxoConta(e) {
+  if (e.type === 'in') return [{ date: e.date, v: e.amount }];
+  if (e.payMethod === 'credito' || e.payMethod === 'dinheiro') return [];
+  if (e.payMethod === 'folha') return e.folhaStatus === 'descontado' && e.paidDate ? [{ date: e.paidDate, v: -e.amount }] : [];
+  return [{ date: e.date, v: -e.amount }];
+}
+function computeAccount(until) {
+  const acc = getAcc(); if (!acc) return null;
+  const flows = {};
+  for (const e of S.entries) for (const f of fluxoConta(e)) {
+    if (f.date > acc.startDate || (f.date === acc.startDate && (e.createdAt || 0) > acc.setAt)) (flows[f.date] ||= []).push(f.v);
+  }
+  for (const x of acc.adjustments) (flows[x.date] ||= []).push(x.amount);
+  let bal = acc.startBalance, rendTotal = 0; const byMonth = {};
+  const [y0, m0, d0] = acc.startDate.split('-').map(Number);
+  for (let dt = new Date(y0, m0 - 1, d0); ; dt.setDate(dt.getDate() + 1)) {
+    const ds = isoDate(dt); if (ds > until) break;
+    const mk = ds.slice(0, 7); byMonth[mk] ||= { rend: 0, adj: 0 };
+    if (ds > acc.startDate && diaUtil(ds) && bal > 0) {
+      const fator = Math.pow(1 + cdiEm(acc, ds) / 100, 1 / 252) - 1;
+      const y = bal * fator * acc.pct / 100; bal += y; rendTotal += y; byMonth[mk].rend += y;
+    }
+    for (const v of flows[ds] || []) bal += v;
+  }
+  for (const x of acc.adjustments) if (byMonth[x.date.slice(0, 7)]) byMonth[x.date.slice(0, 7)].adj += x.amount;
+  return { balance: Math.round(bal), rendTotal: Math.round(rendTotal), byMonth };
+}
+function accountCard() {
+  const acc = getAcc();
+  if (!acc) return `<button class="card acc-card empty-acc" data-action="acc-open"><b>💰 Informe o saldo atual da sua conta</b><span>O app passa a acompanhar o saldo e o rendimento do CDI</span></button>`;
+  const c = computeAccount(today()); const rm = c.byMonth[today().slice(0, 7)]?.rend || 0;
+  return `<section class="card acc-card">
+    <div class="acc-top"><span>Saldo em conta · ${esc(acc.name)}</span><button class="icon-btn small" data-action="acc-open" aria-label="Configurar conta">⚙</button></div>
+    <b class="acc-bal">${money(c.balance)}</b>
+    <small class="muted">rendeu ≈ ${money(Math.round(rm))} este mês · ${acc.pct}% do CDI · estimado</small>
+    <button class="btn ghost full small" data-action="acc-adjust">Conferir com o banco / corrigir</button>
+  </section>`;
+}
+function openAccount() {
+  const acc = getAcc();
+  F = { kind: 'account', name: acc?.name || 'Mercado Pago', bal: '', pct: String(acc?.pct ?? 105), cdi: String((acc ? cdiEm(acc, today()) : 13.65)).replace('.', ',') };
+  const c = acc ? computeAccount(today()) : null;
+  openSheet(`
+    <div class="sheet-head"><button class="icon-btn" data-action="close-sheet">✕</button><h2>Minha conta</h2><span></span></div>
+    <label class="field"><span>Nome da conta</span><input value="${esc(F.name)}" data-input="f" data-k="name"></label>
+    ${acc ? `<div class="card"><span class="muted small">Saldo estimado agora</span><b class="acc-bal">${money(c.balance)}</b><small class="muted">Começou com ${money(acc.startBalance)} em ${fmtDate(acc.startDate)} · rendimento estimado total ${money(c.rendTotal)}</small></div>`
+      : `<label class="field big"><span>Quanto tem na conta agora?</span><input inputmode="decimal" placeholder="0,00" data-input="f" data-k="bal"></label>
+         <p class="hint info">Digite o saldo que aparece hoje no app do banco. Os lançamentos que você fizer daqui para frente vão somando e diminuindo desse valor.</p>`}
+    <label class="field"><span>Rende quanto % do CDI?</span><input inputmode="decimal" value="${esc(F.pct)}" data-input="f" data-k="pct"></label>
+    <p class="hint info">Mercado Pago: a conta rende 100% do CDI e, com Meli+ ou entrando R$ 1.000 no mês, 105%. O rendimento só acontece em dias úteis (fim de semana e feriado não rendem).</p>
+    <label class="field"><span>CDI atual (% ao ano)</span><input inputmode="decimal" value="${esc(F.cdi)}" data-input="f" data-k="cdi"></label>
+    <p class="muted small">O CDI muda quando o Banco Central mexe nos juros (a cada 45 dias, mais ou menos). Quando mudar, atualize aqui: o app usa o valor novo só daqui para frente.</p>
+    ${acc && acc.adjustments.length ? `<h3 class="section">Correções feitas</h3>${acc.adjustments.slice().reverse().map(x => `<div class="row"><span class="row-main"><b>${esc(x.motivo || 'Correção')}</b><small>${fmtDate(x.date)} · banco mostrava ${money(x.real)}</small></span><b class="${x.amount >= 0 ? 'in' : 'out'}">${x.amount >= 0 ? '+' : '−'}${money(Math.abs(x.amount))}</b></div>`).join('')}` : ''}
+    <div class="sheet-actions">${acc ? '<button class="btn ghost" data-action="acc-adjust">Corrigir saldo</button>' : ''}<button class="btn primary grow" data-action="acc-save">Salvar</button></div>
+  `);
+}
+function saveAccount() {
+  const acc = getAcc();
+  const pct = Number(String(F.pct).replace(',', '.')), cdi = Number(String(F.cdi).replace(',', '.'));
+  if (!isFinite(pct) || pct < 0 || pct > 300) return toast('Percentual do CDI inválido.');
+  if (!isFinite(cdi) || cdi < 0 || cdi > 100) return toast('CDI inválido.');
+  if (!acc) {
+    const bal = parseMoney(F.bal);
+    if (isNaN(bal) || F.bal === '') return toast('Informe o saldo atual.');
+    setAcc({ name: (F.name || 'Conta').trim().slice(0, 40), startDate: today(), startBalance: bal, setAt: Date.now(), pct, rates: [{ from: today(), cdi }], adjustments: [], updatedAt: Date.now() });
+  } else {
+    acc.name = (F.name || acc.name).trim().slice(0, 40); acc.pct = pct;
+    if (cdi !== cdiEm(acc, today())) { acc.rates = acc.rates.filter(r => r.from !== today()); acc.rates.push({ from: today(), cdi }); acc.rates.sort((a, b) => a.from.localeCompare(b.from)); }
+    acc.updatedAt = Date.now(); setAcc(acc);
+  }
+  closeSheet(); rerender(); toast('Conta salva ✓');
+}
+function openAdjust() {
+  const acc = getAcc(); if (!acc) return openAccount();
+  const c = computeAccount(today());
+  F = { kind: 'adjust', real: '', motivo: 'Rendimento diferente', calc: c.balance };
+  openSheet(`
+    <div class="sheet-head"><button class="icon-btn" data-action="close-sheet">✕</button><h2>Conferir com o banco</h2><span></span></div>
+    <div class="card"><span class="muted small">O app calcula agora</span><b class="acc-bal">${money(c.balance)}</b></div>
+    <label class="field big"><span>Quanto aparece no app do banco?</span><input inputmode="decimal" placeholder="0,00" data-input="f" data-k="real"></label>
+    <div class="field"><span>Motivo da diferença</span><div class="chips wrap">${['Rendimento diferente', 'Lançamento esquecido', 'IR / tarifa do banco', 'Outro'].map(m => `<button class="chip ${F.motivo === m ? 'on' : ''}" data-action="adj-motivo" data-k="${m}">${m}</button>`).join('')}</div></div>
+    <p class="hint info">A correção não apaga nada: fica registrada com a data e o motivo, e o saldo passa a bater com o banco a partir de hoje.</p>
+    <div class="sheet-actions"><button class="btn primary grow" data-action="adj-save">Salvar correção</button></div>
+  `);
+}
+function saveAdjust() {
+  const real = parseMoney(F.real); if (isNaN(real) || F.real === '') return toast('Informe o saldo do banco.');
+  const acc = getAcc(); const diff = real - computeAccount(today()).balance;
+  if (diff === 0) { closeSheet(); return toast('Já está batendo certinho ✓'); }
+  acc.adjustments.push({ id: uid(), date: today(), amount: diff, motivo: F.motivo, real, at: Date.now() }); acc.updatedAt = Date.now(); setAcc(acc);
+  closeSheet(); rerender(); toast(`Correção de ${diff > 0 ? '+' : '−'}${money(Math.abs(diff))} salva ✓`);
+}
+
+/* ---------- Controle de gastos ---------- */
+const PALETA = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)', 'var(--c7)', 'var(--c8)'];
+function donut(parts, total) {
+  if (!total) return '<div class="donut-empty">Sem gastos</div>';
+  let a0 = -Math.PI / 2, out = '';
+  const R = 70, r = 44, cx = 90, cy = 90;
+  parts.forEach((p, i) => {
+    const frac = p.v / total; if (frac <= 0) return;
+    if (frac >= 0.9999) { out += `<circle cx="${cx}" cy="${cy}" r="${(R + r) / 2}" fill="none" stroke="${PALETA[i % 8]}" stroke-width="${R - r}"/>`; return; }
+    const a1 = a0 + frac * 2 * Math.PI, large = frac > 0.5 ? 1 : 0;
+    const P = (rad, ang) => `${cx + rad * Math.cos(ang)} ${cy + rad * Math.sin(ang)}`;
+    out += `<path d="M ${P(R, a0)} A ${R} ${R} 0 ${large} 1 ${P(R, a1)} L ${P(r, a1)} A ${r} ${r} 0 ${large} 0 ${P(r, a0)} Z" fill="${PALETA[i % 8]}"/>`;
+    a0 = a1;
+  });
+  return `<svg viewBox="0 0 180 180" class="donut" role="img" aria-label="Gastos por categoria">${out}<text x="90" y="86" text-anchor="middle" class="donut-l">total</text><text x="90" y="106" text-anchor="middle" class="donut-v">${money(total)}</text></svg>`;
+}
+function renderGastos() {
+  const mes = S.entries.filter(e => e.type === 'out' && monthKey(e.date) === S.month && !categoriaDe(e.category)?.noGasto);
+  const list = S.gDay ? mes.filter(e => e.date === S.gDay) : mes;
+  const byCat = {};
+  for (const e of list) byCat[e.category] = (byCat[e.category] || 0) + e.amount;
+  let parts = Object.entries(byCat).map(([k, v]) => ({ k, v, label: categoriaDe(k)?.label || 'Outros' })).sort((a, b) => b.v - a.v);
+  if (parts.length > 8) { const rest = parts.slice(7).reduce((s, p) => s + p.v, 0); parts = [...parts.slice(0, 7), { k: '_', v: rest, label: 'Demais' }]; }
+  const total = list.reduce((s, e) => s + e.amount, 0);
+  const [y, m] = S.month.split('-').map(Number), nd = new Date(y, m, 0).getDate();
+  const porDia = Array.from({ length: nd }, (_, i) => mes.filter(e => e.date === `${S.month}-${pad(i + 1)}`).reduce((s, e) => s + e.amount, 0));
+  const max = Math.max(1, ...porDia), W = 300, H = 90, bw = W / nd;
+  const bars = porDia.map((v, i) => { const ds = `${S.month}-${pad(i + 1)}`, hgt = v ? Math.max(3, v / max * (H - 14)) : 0;
+    return `<rect x="${i * bw + 1}" y="${H - hgt}" width="${bw - 2}" height="${hgt}" rx="2" class="gbar ${S.gDay === ds ? 'sel' : ''}"/><rect x="${i * bw}" y="0" width="${bw}" height="${H}" fill="transparent" data-action="g-day" data-d="${ds}"/>`; }).join('');
+  const byPay = {};
+  for (const e of list) { const k = e.payMethod || 'nao'; byPay[k] = (byPay[k] || 0) + e.amount; }
+  const top = [...list].sort((a, b) => b.amount - a.amount).slice(0, 5);
+  return `
+  <h2 class="title">Gastos</h2>
+  ${monthNav(S.month, 'g-month')}
+  <div class="chips"><button class="chip ${!S.gDay ? 'on' : ''}" data-action="g-day" data-d="${S.gDay || ''}">Mês inteiro</button>${S.gDay ? `<button class="chip on">${fmtDateLong(S.gDay)} ✕</button>` : '<span class="muted small" style="align-self:center">toque num dia do gráfico</span>'}</div>
+  <section class="card gastos">
+    ${donut(parts, total)}
+    <ul class="g-legend">${parts.map((p, i) => `<li><i style="background:${PALETA[i % 8]}"></i><span>${esc(p.label)}</span><b>${money(p.v)}</b><small>${Math.round(p.v / total * 100)}%</small></li>`).join('') || ''}</ul>
+  </section>
+  <section class="card"><h3>Dia a dia</h3><svg viewBox="0 0 ${W} ${H}" class="gdays" preserveAspectRatio="none">${bars}</svg><div class="gdays-axis"><span>1</span><span>${Math.ceil(nd / 2)}</span><span>${nd}</span></div></section>
+  ${total ? `<section class="card"><h3>Como pagou</h3><ul class="nat-list">${Object.entries(byPay).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<li><span>${k === 'nao' ? 'Não informado' : esc(pagDe(k)?.label)}</span><b>${money(v)}</b></li>`).join('')}</ul></section>
+  <h3 class="section">Maiores gastos</h3>${top.map(entryRow).join('')}` : emptyState(S.gDay ? 'Nenhum gasto neste dia.' : 'Nenhum gasto neste mês.')}
+  <p class="muted small center">Não entram aqui: pagamento de fatura do cartão (as compras já contam), transferências entre vocês e devolução de empréstimo.</p>
+  `;
+}
+
 /* ---------- Folha (formulário em tela cheia) ---------- */
 function openSheet(html) {
   const sh = $('#sheet');
@@ -460,7 +644,7 @@ function closeSheet() { $('#sheet').classList.remove('open'); document.body.clas
 let F = null; // estado do formulário aberto
 
 function newEntryState(over = {}) {
-  return { id: null, type: 'in', amount: '', date: today(), origin: '', category: '', motivo: '', paraQue: '', eventId: '', nfce: null, attachments: [], pending: [], removed: [], ...over };
+  return { id: null, type: 'in', amount: '', date: today(), origin: '', category: '', motivo: '', paraQue: '', eventId: '', nfce: null, payMethod: '', attachments: [], pending: [], removed: [], folhaSel: null, novos: [], ...over };
 }
 function openEntry(id, preset = {}) {
   if (id) {
@@ -468,6 +652,7 @@ function openEntry(id, preset = {}) {
     F = { ...newEntryState(), ...structuredClone(e), amount: (e.amount / 100).toFixed(2).replace('.', ','), pending: [], removed: [] };
   } else F = newEntryState(preset);
   F.kind = 'entry';
+  initFolha();
   drawEntry();
 }
 function slotFiles(slot) {
@@ -526,6 +711,9 @@ function drawEntry() {
   <div class="field"><span>${isIn ? 'De onde veio esse dinheiro?' : 'Com o que foi?'}</span>
     <div class="chips wrap">${opts.map(o => `<button class="chip ${sel === o.k ? 'on' : ''}" data-action="f-pick" data-k="${o.k}">${esc(o.label)}</button>`).join('')}</div>
   </div>
+  ${!isIn ? `<div class="field"><span>Como pagou?</span><div class="chips wrap">${PAGAMENTOS.map(p => `<button class="chip ${F.payMethod === p.k ? 'on' : ''}" data-action="f-pay" data-k="${p.k}">${esc(p.label)}</button>`).join('')}</div></div>
+    ${F.payMethod === 'folha' ? `<p class="hint info">${F.folhaStatus === 'descontado' ? `Já descontado no salário de ${fmtDate(F.paidDate)}. O holerite desse salário é o comprovante.` : 'Fica como “a descontar”. Quando lançar o salário, marque esta compra e ela muda para “descontado” sozinha.'}</p>` : ''}` : ''}
+  ${isIn && F.origin === 'salario' ? folhaBlock() : ''}
   <div id="warns">${entryWarnings().map(([t, m]) => `<p class="hint ${t}">${esc(m)}</p>`).join('')}</div>
   <label class="field"><span>Motivo</span><input placeholder="${isIn ? 'Ex.: mensalidade do João' : 'Ex.: carne do churrasco'}" value="${esc(F.motivo)}" data-input="f" data-k="motivo"></label>
   <label class="field"><span>Para que foi / observações</span><textarea rows="2" placeholder="Ex.: dinheiro para comprar a carne do churrasco de domingo" data-input="f" data-k="paraQue">${esc(F.paraQue)}</textarea></label>
@@ -534,7 +722,7 @@ function drawEntry() {
   ${isIn ? slotHTML('comprovante', 'Comprovante do recebimento') : `
     ${slotHTML('nota', 'Nota fiscal / cupom', `<button class="btn small ghost" data-action="scan-qr">▦ QR do cupom</button>`)}
     ${F.nfce ? `<div class="nfce"><b>Nota eletrônica registrada</b><small>Chave ${esc(F.nfce.chave || '')}</small>${F.nfce.url ? `<a href="${esc(F.nfce.url)}" target="_blank" rel="noopener">Consultar na Sefaz</a>` : ''}<button class="link" data-action="rm-nfce">remover</button></div>` : ''}
-    ${slotHTML('pagamento', 'Comprovante do pagamento')}
+    ${F.payMethod === 'folha' ? '' : slotHTML('pagamento', ['credito', 'dinheiro'].includes(F.payMethod) ? 'Comprovante do pagamento (opcional)' : 'Comprovante do pagamento')}
   `}
   <p class="muted small">Pode descartar a partir de ${fmtDate(descarteDe(F.date || today()))} (regra de 5 anos da Receita, com folga).</p>
   <div class="sheet-actions">
@@ -542,6 +730,49 @@ function drawEntry() {
     <button class="btn primary grow" data-action="save-entry">Salvar</button>
   </div>
   `);
+}
+
+function folhaCandidates() {
+  return S.entries.filter(x => x.type === 'out' && x.payMethod === 'folha' && (x.folhaStatus !== 'descontado' || (F.id && x.paidBy === F.id)))
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+function initFolha() {
+  if (!F || F.type !== 'in' || F.origin !== 'salario' || F.folhaSel) return;
+  F.folhaSel = new Set(F.id ? S.entries.filter(x => x.paidBy === F.id).map(x => x.id) : folhaCandidates().map(x => x.id));
+}
+function folhaTotals() {
+  const sel = S.entries.filter(x => F.folhaSel?.has(x.id)).reduce((s, x) => s + x.amount, 0);
+  const novos = F.novos.reduce((s, n) => s + n.amount, 0);
+  const bruto = parseMoney(F.amount) || 0;
+  return { desc: sel + novos, liquido: bruto - sel - novos };
+}
+function folhaSumHTML() {
+  const t = folhaTotals();
+  return `<div class="folha-sum"><span>Descontos: <b>${money(t.desc)}</b></span><span>Deve cair na conta: <b>${money(t.liquido)}</b></span></div>`;
+}
+function folhaBlock() {
+  const cands = folhaCandidates();
+  return `<div class="slot folha">
+    <div class="slot-head"><b>Descontos deste holerite</b></div>
+    <p class="muted small">Lance o salário pelo valor <b>bruto</b>. Marque o que foi descontado e o app fecha a conta.</p>
+    ${cands.length ? cands.map(x => `<label class="check-row row"><input type="checkbox" data-input="folha-pick" data-id="${x.id}" ${F.folhaSel?.has(x.id) ? 'checked' : ''}><span class="row-main"><b>${esc(tituloDe(x))}</b><small>${fmtDate(x.date)} · ${esc(categoriaDe(x.category)?.label || '')}</small></span><b>${money(x.amount)}</b></label>`).join('') : '<p class="muted small">Nenhuma compra no convênio esperando desconto.</p>'}
+    ${F.novos.map((n, i) => `<div class="row"><span class="row-main"><b>${esc(n.tipo)}</b><small>novo desconto</small></span><b>${money(n.amount)}</b><button class="x-inline" data-action="folha-rm" data-i="${i}" aria-label="Remover">×</button></div>`).join('')}
+    <div class="folha-add"><select id="folha-tipo">${DESCONTOS_HOLERITE.map(([t]) => `<option>${esc(t)}</option>`).join('')}</select><input id="folha-valor" inputmode="decimal" placeholder="0,00"><button class="btn small" data-action="folha-add">+ Desconto</button></div>
+    <div id="folha-sum">${folhaSumHTML()}</div>
+  </div>`;
+}
+async function applyFolhaLinks(rec) {
+  const isSal = rec.type === 'in' && rec.origin === 'salario';
+  for (const x of S.entries.filter(x => x.type === 'out' && x.payMethod === 'folha')) {
+    const want = isSal && F.folhaSel?.has(x.id);
+    if (want && (x.paidBy !== rec.id || x.paidDate !== rec.date)) { x.paidBy = rec.id; x.paidDate = rec.date; x.folhaStatus = 'descontado'; x.updatedAt = Date.now(); await dbPut('entries', x); }
+    else if (!want && x.paidBy === rec.id) { x.paidBy = null; x.paidDate = null; x.folhaStatus = 'pendente'; x.updatedAt = Date.now(); await dbPut('entries', x); }
+  }
+  if (isSal) for (const n of F.novos) {
+    const cat = (DESCONTOS_HOLERITE.find(([t]) => t === n.tipo) || [])[1] || 'outros';
+    await dbPut('entries', { id: uid(), type: 'out', amount: n.amount, date: rec.date, origin: null, category: cat, motivo: n.tipo + ' (holerite)', paraQue: '', eventId: null, nfce: null,
+      payMethod: 'folha', folhaStatus: 'descontado', paidBy: rec.id, paidDate: rec.date, attachments: [], discardAfter: descarteDe(rec.date), createdAt: Date.now(), updatedAt: Date.now() });
+  }
 }
 
 async function saveEntry() {
@@ -559,9 +790,12 @@ async function saveEntry() {
     origin: F.type === 'in' ? F.origin : null, category: F.type === 'out' ? F.category : null,
     motivo: F.motivo.trim(), paraQue: F.paraQue.trim(), eventId: F.eventId || null,
     nfce: F.type === 'out' ? F.nfce : null, attachments: atts,
+    payMethod: F.type === 'out' ? (F.payMethod || null) : null,
     discardAfter: descarteDe(F.date), createdAt: old?.createdAt || Date.now(), updatedAt: Date.now(),
   };
+  if (rec.payMethod === 'folha') { rec.folhaStatus = old?.payMethod === 'folha' ? (old.folhaStatus || 'pendente') : 'pendente'; rec.paidBy = old?.payMethod === 'folha' ? old.paidBy || null : null; rec.paidDate = old?.payMethod === 'folha' ? old.paidDate || null : null; }
   await dbPut('entries', rec);
+  await applyFolhaLinks(rec);
   await loadAll(); markDirty(); closeSheet(); rerender();
   toast(faltando(rec).length ? 'Salvo. Ainda falta comprovante.' : 'Salvo com comprovante ✓');
 }
@@ -569,6 +803,7 @@ async function deleteEntry() {
   if (!confirm('Excluir este lançamento e os comprovantes dele? Não dá para desfazer.')) return;
   const e = S.entries.find(x => x.id === F.id);
   for (const a of e.attachments || []) await deleteFile(a.id);
+  for (const x of S.entries.filter(x => x.paidBy === e.id)) { x.paidBy = null; x.paidDate = null; x.folhaStatus = 'pendente'; x.updatedAt = Date.now(); await dbPut('entries', x); }
   await dbDel('entries', e.id); await loadAll(); markDirty(); closeSheet(); rerender(); toast('Excluído.');
 }
 
@@ -707,10 +942,15 @@ async function doDiscard() {
 }
 
 /* ---------- Relatórios: CSV e impressão ---------- */
+function payText(e) {
+  if (!e.payMethod) return '';
+  const base = pagDe(e.payMethod)?.label || '';
+  return e.payMethod === 'folha' ? `${base} (${e.folhaStatus === 'descontado' ? 'descontado em ' + fmtDate(e.paidDate) : 'a descontar'})` : base;
+}
 function exportCSV() {
   const list = periodEntries().sort((a, b) => a.date.localeCompare(b.date));
-  const rows = [['Data', 'Tipo', 'Valor', 'De onde veio / Com o que foi', 'Natureza', 'Motivo', 'Para que foi', 'Evento', 'Comprovantes', 'Chave NFC-e']];
-  for (const e of list) rows.push([fmtDate(e.date), e.type === 'in' ? 'Entrada' : 'Saída', (e.amount / 100).toFixed(2).replace('.', ','), e.type === 'in' ? origemDe(e.origin)?.label : categoriaDe(e.category)?.label, NATUREZAS[natDe(e)].label, e.motivo, e.paraQue, S.events.find(v => v.id === e.eventId)?.name || '', (e.attachments || []).length, e.nfce?.chave || '']);
+  const rows = [['Data', 'Tipo', 'Valor', 'De onde veio / Com o que foi', 'Natureza', 'Como pagou', 'Motivo', 'Para que foi', 'Evento', 'Comprovantes', 'Chave NFC-e']];
+  for (const e of list) rows.push([fmtDate(e.date), e.type === 'in' ? 'Entrada' : 'Saída', (e.amount / 100).toFixed(2).replace('.', ','), e.type === 'in' ? origemDe(e.origin)?.label : categoriaDe(e.category)?.label, NATUREZAS[natDe(e)].label, payText(e), e.motivo, e.paraQue, S.events.find(v => v.id === e.eventId)?.name || '', (e.attachments || []).length, e.nfce?.chave || '']);
   const cell = c => { let t = String(c ?? ''); if (/^[=+\-@\t\r]/.test(t) && !/^-?\d+([.,]\d+)?$/.test(t)) t = "'" + t; return `"${t.replace(/"/g, '""')}"`; };
   const csv = '\ufeff' + rows.map(r => r.map(cell).join(';')).join('\r\n');
   const name = `lancamentos-${CFG.id}-${S.repMode === 'mes' ? S.month : S.repYear}.csv`;
@@ -821,6 +1061,16 @@ async function printFull() {
     h += `</tbody></table>`;
   }
 
+  // conta e rendimentos
+  const acc = getAcc();
+  if (acc) {
+    const c = computeAccount(today());
+    const meses = Object.entries(c.byMonth).filter(([m]) => S.repMode === 'tudo' || (S.repMode === 'mes' ? m === S.month : m.startsWith(String(S.repYear))));
+    h += `<h2>Conta e rendimentos (estimados)</h2><p class="p-small">Conta ${esc(acc.name)}: saldo informado de ${money(acc.startBalance)} em ${fmtDate(acc.startDate)}, rendendo ${acc.pct}% do CDI. Os rendimentos abaixo são estimativas do app; os valores oficiais estão no informe de rendimentos do banco.</p>
+    <table class="p-list"><thead><tr><th>Mês</th><th>Rendimento estimado</th><th>Ajustes</th></tr></thead><tbody>${meses.map(([m, v]) => `<tr>${td(MESES[+m.slice(5) - 1].slice(0, 3) + '/' + m.slice(0, 4))}${td(money(v.rend))}${td(money(v.adj))}</tr>`).join('') || '<tr><td colspan="3">Sem dados no período</td></tr>'}</tbody></table>
+    <p>Saldo estimado hoje: <b>${money(c.balance)}</b></p>`;
+  }
+
   // documentos
   if (S.docs.length) {
     h += `<h2>Documentos guardados</h2><table class="p-list"><thead><tr><th>Documento</th><th>Tipo</th><th>Data</th><th>Arquivos</th><th>Observações</th></tr></thead><tbody>${S.docs.map(d => `<tr>${td(esc(d.name))}${td(esc(DOC_CATS.find(c => c.k === d.category)?.label || ''))}${td(d.date ? fmtDate(d.date) : '')}${td((d.attachments || []).length)}${td(esc(d.notes || ''))}</tr>`).join('')}</tbody></table>`;
@@ -829,7 +1079,7 @@ async function printFull() {
   // lista completa
   h += `<h2 class="p-break">Todos os lançamentos</h2><table class="p-list p-tiny"><thead><tr><th>Nº</th><th>Data</th><th>Tipo</th><th>Origem / categoria</th><th>Classificação</th><th>Descrição</th><th>Evento</th><th>Valor</th><th>Compr.</th></tr></thead><tbody>`;
   list.forEach((e, i) => {
-    const desc = [esc(e.motivo), e.paraQue ? `<small>${esc(e.paraQue)}</small>` : '', e.nfce?.chave ? `<small>NFC-e ${esc(e.nfce.chave)}</small>` : ''].filter(Boolean).join('<br>');
+    const desc = [esc(e.motivo), e.paraQue ? `<small>${esc(e.paraQue)}</small>` : '', e.payMethod ? `<small>Pago: ${esc(payText(e))}</small>` : '', e.nfce?.chave ? `<small>NFC-e ${esc(e.nfce.chave)}</small>` : ''].filter(Boolean).join('<br>');
     h += `<tr>${td(i + 1)}${td(fmtDate(e.date))}${td(e.type === 'in' ? 'Entrada' : 'Saída')}${td(esc(e.type === 'in' ? origemDe(e.origin)?.label : categoriaDe(e.category)?.label))}${td(NATUREZAS[natDe(e)].short)}${td(desc)}${td(esc(evName(e.eventId)))}${td((e.type === 'in' ? '+' : '−') + money(e.amount), e.type)}${td(faltando(e).length ? 'falta' : 'ok')}</tr>`;
   });
   h += `</tbody></table>`;
@@ -873,7 +1123,7 @@ async function printFull() {
 const blobToB64 = b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(',')[1]); fr.readAsDataURL(b); });
 const b64ToBlob = (b64, type) => { const bin = atob(b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Blob([u], { type }); };
 async function buildData(withFiles) {
-  const data = { app: 'cofre-comprovantes', owner: CFG.owner, version: 1, exportedAt: new Date().toISOString(), entries: S.entries, events: S.events, docs: S.docs };
+  const data = { app: 'cofre-comprovantes', owner: CFG.owner, version: 3, exportedAt: new Date().toISOString(), entries: S.entries, events: S.events, docs: S.docs, account: getAcc() };
   if (withFiles) { data.files = []; for (const f of await dbAll('files')) if (f.blob && !f.thumbOnly) data.files.push({ id: f.id, name: f.name, mime: f.mime, data: await blobToB64(f.blob) }); }
   return data;
 }
@@ -898,6 +1148,10 @@ function cleanRec(store, r) {
     r.amount = Math.round(Math.abs(r.amount));
     if (r.eventId && !okId(r.eventId)) r.eventId = null;
     if (!okDate(r.discardAfter)) r.discardAfter = descarteDe(r.date);
+    r.payMethod = pagDe(r.payMethod) ? r.payMethod : null;
+    r.folhaStatus = r.payMethod === 'folha' ? (r.folhaStatus === 'descontado' ? 'descontado' : 'pendente') : undefined;
+    r.paidBy = r.payMethod === 'folha' && okId(r.paidBy) ? r.paidBy : null;
+    r.paidDate = r.payMethod === 'folha' && okDate(r.paidDate) ? r.paidDate : null;
     r.nfce = r.nfce ? { chave: String(r.nfce.chave || '').replace(/\D/g, '').slice(0, 44), url: /^https?:\/\//i.test(r.nfce.url || '') ? String(r.nfce.url).slice(0, 500) : '' } : null;
   } else {
     if (r.date && !okDate(r.date)) r.date = '';
@@ -921,6 +1175,8 @@ async function mergeData(data, getFile) {
       for (const a of rec.attachments || []) if (!(await dbGet('files', a.id))) { const f = await getFile(a); if (f) await dbPut('files', f); }
     }
   }
+  const acc = cleanAccount(data.account);
+  if (acc && (!getAcc() || (acc.updatedAt || 0) > (getAcc().updatedAt || 0))) { setAcc(acc, true); n++; }
   return n;
 }
 async function importBackup(file) {
@@ -985,8 +1241,8 @@ async function makeThumb(blob) {
   } catch { return null; }
 }
 function enrichedData() {
-  const entries = S.entries.map(e => ({ ...e, label: e.type === 'in' ? origemDe(e.origin)?.label : categoriaDe(e.category)?.label, natureza: NATUREZAS[natDe(e)].label }));
-  return { app: 'cofre-comprovantes', owner: CFG.owner, version: 2, exportedAt: new Date().toISOString(), entries, events: S.events, docs: S.docs };
+  const entries = S.entries.map(e => ({ ...e, label: (e.type === 'in' ? origemDe(e.origin)?.label : categoriaDe(e.category)?.label) + (e.payMethod ? ' · ' + payText(e) : ''), natureza: NATUREZAS[natDe(e)].label }));
+  return { app: 'cofre-comprovantes', owner: CFG.owner, version: 3, exportedAt: new Date().toISOString(), entries, events: S.events, docs: S.docs, account: getAcc() };
 }
 async function syncNow(silent = true) {
   if (!driveReady()) { if (!silent) toast('Configure o Drive em Mais › Configurações.'); return; }
@@ -1178,7 +1434,17 @@ document.addEventListener('click', async ev => {
       const remap = x => { if (d.t === 'in') x.slot = 'comprovante'; else if (x.slot === 'comprovante') x.slot = 'pagamento'; };
       F.pending.forEach(remap); F.attachments.forEach(remap); drawEntry(); break;
     }
-    case 'f-pick': if (F.type === 'in') { F.origin = d.k; } else F.category = d.k; drawEntry(); break;
+    case 'f-pick': if (F.type === 'in') { F.origin = d.k; initFolha(); } else F.category = d.k; drawEntry(); break;
+    case 'f-pay': F.payMethod = F.payMethod === d.k ? '' : d.k; drawEntry(); break;
+    case 'folha-add': { const v = parseMoney($('#folha-valor').value); if (!v || v <= 0) { toast('Informe o valor do desconto.'); break; } F.novos.push({ tipo: $('#folha-tipo').value, amount: v }); drawEntry(); break; }
+    case 'folha-rm': F.novos.splice(+d.i, 1); drawEntry(); break;
+    case 'acc-open': openAccount(); break;
+    case 'acc-save': saveAccount(); break;
+    case 'acc-adjust': openAdjust(); break;
+    case 'adj-motivo': F.motivo = d.k; $$('[data-action=adj-motivo]').forEach(b => b.classList.toggle('on', b.dataset.k === d.k)); break;
+    case 'adj-save': saveAdjust(); break;
+    case 'g-day': S.gDay = S.gDay === d.d ? null : d.d; rerender(); break;
+    case 'g-month': S.month = shiftMonth(S.month, +d.d); S.gDay = null; rerender(); break;
     case 'save-entry': saveEntry(); break;
     case 'del-entry': deleteEntry(); break;
     case 'rm-attach': {
@@ -1220,7 +1486,7 @@ document.addEventListener('click', async ev => {
 });
 document.addEventListener('input', ev => {
   const el = ev.target, k = el.dataset.input; if (!k) return;
-  if (k === 'f') { F[el.dataset.k] = el.value; }
+  if (k === 'f') { F[el.dataset.k] = el.value; if (el.dataset.k === 'amount' && $('#folha-sum')) $('#folha-sum').innerHTML = folhaSumHTML(); }
   if (k === 'search') { S.q = el.value; clearTimeout(S._qt); S._qt = setTimeout(() => { const pos = el.selectionStart; rerender(); const s = $('.search'); if (s) { s.focus(); s.setSelectionRange(pos, pos); } }, 250); }
 
 });
@@ -1240,6 +1506,7 @@ document.addEventListener('change', async ev => {
     F.kind === 'doc' ? drawDoc() : drawEntry();
   }
   if (k === 'import-backup' && el.files[0]) importBackup(el.files[0]);
+  if (k === 'folha-pick') { el.checked ? F.folhaSel.add(el.dataset.id) : F.folhaSel.delete(el.dataset.id); const fs = $('#folha-sum'); if (fs) fs.innerHTML = folhaSumHTML(); }
   if (k === 'disc') { el.checked ? F.sel.add(el.dataset.id) : F.sel.delete(el.dataset.id); }
 });
 
