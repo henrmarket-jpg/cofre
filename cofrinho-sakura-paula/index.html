@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#ffe4ee">
 <meta name="mobile-web-app-capable" content="yes">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-RduXlDWHTFboYj5tFi6LBBBG2gzsApfWGo7pv6B6ebY='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-RduXlDWHTFboYj5tFi6LBBBG2gzsApfWGo7pv6B6ebY='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>Cofrinho Sakura</title>
 <link rel="manifest" href="manifest.webmanifest">
@@ -20,10 +20,10 @@
 <main id="view"></main>
 <button class="fab" data-action="new-entry" aria-label="Novo lançamento">+</button>
 <nav class="nav">
-  <a href="#inicio" data-view="inicio"><i>⌂</i>Início</a>
-  <a href="#lancamentos" data-view="lancamentos"><i>≡</i>Lançamentos</a>
-  <a href="#calendario" data-view="calendario"><i>▦</i>Calendário</a>
-  <a href="#gastos" data-view="gastos"><i>▥</i>Gastos</a>
+  <a href="#hub" data-view="hub"><i>⌂</i>Início</a>
+  <a href="#inicio" data-view="inicio"><i>◈</i>Finanças</a>
+  <a href="#compras" data-view="compras"><i>▤</i>Compras</a>
+  <a href="#mural" data-view="mural"><i>♥</i>Mural</a>
   <a href="#mais" data-view="mais"><i>⋯</i>Mais</a>
 </nav>
 <div id="sheet" class="sheet"></div>
