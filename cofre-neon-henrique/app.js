@@ -210,12 +210,12 @@ async function openFile(id) {
 }
 
 /* ---------- Navegação ---------- */
-const VIEWS = { inicio: renderHome, lancamentos: renderList, gastos: renderGastos, calendario: renderCalendar, eventos: renderEvents, mais: renderMore, documentos: renderDocs, relatorios: renderReports, config: renderConfig };
+const VIEWS = { hub: renderHub, mural: renderMural, compras: renderCompras, tarefas: renderTarefas, inicio: renderHome, lancamentos: renderList, gastos: renderGastos, calendario: renderCalendar, eventos: renderEvents, mais: renderMore, documentos: renderDocs, relatorios: renderReports, config: renderConfig };
 function route() {
   if (!DB || !SESSION.user) return;
-  const v = (location.hash.slice(1) || 'inicio').split('/')[0];
-  const fn = VIEWS[v] || renderHome;
-  $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.view === v || (a.dataset.view === 'mais' && ['documentos', 'relatorios', 'config', 'mais', 'eventos'].includes(v))));
+  const v = (location.hash.slice(1) || 'hub').split('/')[0];
+  const fn = VIEWS[v] || renderHub;
+  $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.view === v || (a.dataset.view === 'mais' && ['documentos', 'relatorios', 'config', 'mais', 'eventos', 'calendario'].includes(v)) || (a.dataset.view === 'inicio' && ['lancamentos', 'gastos'].includes(v))));
   $('#view').innerHTML = fn();
   $('#view').scrollTop = 0; window.scrollTo(0, 0);
   hydrateThumbs();
@@ -269,10 +269,11 @@ function renderHome() {
   return `
   <header class="hero">
     <div class="hero-deco"></div>
-    <p class="hello">Olá, ${esc(CFG.owner)}</p>
+    <p class="hello">Finanças de ${esc(CFG.owner)}</p>
     <h1>${esc(CFG.name)}</h1>
   </header>
   ${accountCard()}
+  <div class="quick"><a class="chip" href="#lancamentos">≡ Lançamentos</a><a class="chip" href="#gastos">◔ Gastos</a><a class="chip" href="#calendario">▦ Calendário</a><a class="chip" href="#relatorios">▥ Relatórios</a></div>
   ${monthNav(S.month, 'home-month')}
   <section class="cards3">
     <div class="card stat in"><span>Entrou</span><b>${money(r.in)}</b></div>
@@ -859,7 +860,10 @@ async function saveEntry() {
   await dbPut('entries', rec);
   await applyFolhaLinks(rec);
   await loadAll(); await applyCredito(rec);
-  await loadAll(); markDirty(); closeSheet(); rerender();
+  await loadAll(); markDirty();
+  const fechou = F.fromCompra && rec.type === 'out';
+  closeSheet(); rerender();
+  if (fechou) compraLancada();
   toast(faltando(rec).length ? 'Salvo. Ainda falta comprovante.' : 'Salvo com comprovante ✓');
 }
 async function deleteEntry() {
@@ -1441,6 +1445,7 @@ async function loginSubmit() {
       return msg(lockLeft() ? `Senha errada. Bloqueado por ${Math.ceil(lockLeft() / 1000)} segundos.` : `Senha errada.${n >= 3 ? ` Mais ${5 - n} tentativa(s) antes de bloquear.` : ''}`);
     }
     gset('fails', null); gset('lockUntil', null);
+    if (navigator.onLine) { msg('Abrindo o Portal…'); await Promise.race([fbSignIn(user, pass), new Promise(r => setTimeout(r, 8000))]); }
     await startSession(user, token, !stored);
   } finally { loggingIn = false; }
 }
@@ -1470,6 +1475,7 @@ async function startSession(user, token, firstTime) {
     } catch (e) { console.warn(e); }
   }
   scheduleSync(1500);
+  portalStart();
 }
 
 /* ---------- Compartilhar do app do banco (Web Share Target) ---------- */
@@ -1489,6 +1495,7 @@ async function checkShareInbox() {
 document.addEventListener('click', async ev => {
   const el = ev.target.closest('[data-action]'); if (!el || !el.dataset.action) return;
   const a = el.dataset.action, d = el.dataset;
+  if (await portalAction(a, d)) return;
   switch (a) {
     case 'home-month': case 'list-month': case 'rep-month': S.month = shiftMonth(S.month, +d.d); rerender(); break;
     case 'cal-month': S.calMonth = shiftMonth(S.calMonth, +d.d); S.calDay = S.calMonth + '-01'; rerender(); break;
@@ -1550,11 +1557,15 @@ document.addEventListener('click', async ev => {
     case 'drive-sync': syncNow(false); break;
     case 'drive-test': driveTest(); break;
     case 'drive-restore': driveRestore(); break;
-    case 'logout': SESSION.user = null; showLogin(null); break;
+    case 'logout': fbLogout(); SESSION.user = null; showLogin(null); break;
     case 'who': loginPick(d.u); break;
     case 'login-go': loginSubmit(); break;
     case 'toggle-pass': { const i = $('#login-pass'); i.type = i.type === 'password' ? 'text' : 'password'; break; }
   }
+});
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Enter' && ev.target.id === 'item-busca') { ev.preventDefault(); itemAdd(); }
+  if (ev.key === 'Enter' && ev.target.id === 'tarefa-txt') { ev.preventDefault(); portalAction('tarefa-add', {}); }
 });
 document.addEventListener('input', ev => {
   const el = ev.target, k = el.dataset.input; if (!k) return;
@@ -1564,6 +1575,7 @@ document.addEventListener('input', ev => {
 });
 document.addEventListener('change', async ev => {
   const el = ev.target, k = el.dataset.input; if (!k) return;
+  if (await portalInput(k, el)) return;
   if (k === 'f' && el.dataset.k === 'eventId' && el.value === '__new') { el.value = F.eventId || ''; openEventForm(null); return; }
   if (k === 'f' && F) { F[el.dataset.k] = el.value; if (F.kind === 'entry' && ['eventId', 'amount', 'date'].includes(el.dataset.k)) { const w = $('#warns'); if (w) w.innerHTML = entryWarnings().map(([t, m]) => `<p class="hint ${t}">${esc(m)}</p>`).join(''); } }
   if (k === 'f-check') { F[el.dataset.k] = el.checked; if (F.kind === 'doc') drawDoc(); }
@@ -1606,3 +1618,384 @@ new MutationObserver(() => storageInfo()).observe(document.getElementById('view'
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
   showLogin(gset('lastUser') || window.APP_CONFIG.owner);
 })();
+
+
+/* =====================================================================
+   PORTAL DO CASAL — dados compartilhados no Firebase (Auth + Firestore REST)
+   ===================================================================== */
+const FB = {
+  apiKey: 'AIzaSyD9DzfQmh9xA6aW569tb0U76dN6nTQyJm4',
+  project: 'portal-do-casal-effea',
+  emails: { Henrique: 'henrique@casal.app', Paula: 'paula@casal.app' },
+};
+const FS_BASE = `https://firestore.googleapis.com/v1/projects/${FB.project}/databases/(default)/documents/casal/main`;
+const P = { ready: false, err: '', v: 0, recados: [], compras: [], tarefas: [], seen: {}, timer: null, busy: false, tab: 'lista' };
+
+/* ---------- Auth ---------- */
+async function fbSignIn(user, pass) {
+  try {
+    const r = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FB.apiKey}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: FB.emails[user], password: pass, returnSecureToken: true }),
+    });
+    const j = await r.json();
+    if (!r.ok) { setting('fbRefresh', null); P.err = /TOO_MANY/.test(j.error?.message || '') ? 'Muitas tentativas no Portal. Tente mais tarde.' : 'A conta do Portal ainda não foi criada ou a senha é diferente.'; return false; }
+    setting('fbRefresh', j.refreshToken); P.tok = j.idToken; P.exp = Date.now() + (+j.expiresIn - 120) * 1000; P.err = '';
+    return true;
+  } catch { P.err = 'Sem internet para entrar no Portal.'; return false; }
+}
+async function fbToken() {
+  if (P.tok && Date.now() < P.exp) return P.tok;
+  const rt = setting('fbRefresh');
+  if (!rt) throw new Error('Saia e entre de novo para ligar o Portal.');
+  const r = await fetch(`https://securetoken.googleapis.com/v1/token?key=${FB.apiKey}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'grant_type=refresh_token&refresh_token=' + encodeURIComponent(rt),
+  });
+  const j = await r.json();
+  if (!r.ok) { setting('fbRefresh', null); throw new Error('Sessão do Portal expirou. Saia e entre de novo.'); }
+  setting('fbRefresh', j.refresh_token); P.tok = j.id_token; P.exp = Date.now() + (+j.expires_in - 120) * 1000;
+  return P.tok;
+}
+function fbLogout() { P.tok = null; P.exp = 0; setting('fbRefresh', null); clearInterval(P.timer); P.timer = null; P.ready = false; }
+
+/* ---------- Firestore REST: conversão de valores ---------- */
+function toFS(v) {
+  if (v === null || v === undefined) return { nullValue: null };
+  if (typeof v === 'boolean') return { booleanValue: v };
+  if (typeof v === 'number') return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  if (typeof v === 'string') return { stringValue: v };
+  if (Array.isArray(v)) return { arrayValue: { values: v.map(toFS) } };
+  return { mapValue: { fields: Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).map(([k, x]) => [k, toFS(x)])) } };
+}
+function fromFS(v) {
+  if (!v) return null;
+  if ('stringValue' in v) return v.stringValue;
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return v.doubleValue;
+  if ('booleanValue' in v) return v.booleanValue;
+  if ('nullValue' in v) return null;
+  if ('timestampValue' in v) return v.timestampValue;
+  if ('arrayValue' in v) return (v.arrayValue.values || []).map(fromFS);
+  if ('mapValue' in v) return Object.fromEntries(Object.entries(v.mapValue.fields || {}).map(([k, x]) => [k, fromFS(x)]));
+  return null;
+}
+async function fsReq(method, path, body, query = '') {
+  const tok = await fbToken();
+  const r = await fetch(FS_BASE + path + query, { method, headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 404 && method === 'GET') return null;
+  const j = r.status === 204 ? {} : await r.json().catch(() => ({}));
+  if (!r.ok) { if (r.status === 401 || r.status === 403) { P.tok = null; } throw new Error(j.error?.message || 'erro no Portal'); }
+  return j;
+}
+const docToObj = d => ({ ...fromFS({ mapValue: { fields: d.fields || {} } }), id: d.name.split('/').pop() });
+async function fsList(col) {
+  const out = []; let page = '';
+  do {
+    const j = await fsReq('GET', '/' + col, null, `?pageSize=300${page ? '&pageToken=' + encodeURIComponent(page) : ''}`);
+    for (const d of j?.documents || []) out.push(docToObj(d));
+    page = j?.nextPageToken || '';
+  } while (page);
+  return out;
+}
+const okFsId = id => typeof id === 'string' && /^[a-z0-9-]{6,40}$/i.test(id);
+async function fsSet(col, obj) {
+  const { id, ...data } = obj;
+  if (!okFsId(id)) throw new Error('id inválido');
+  await fsReq('PATCH', `/${col}/${id}`, { fields: toFS(data).mapValue.fields });
+  await bumpVersion();
+}
+async function fsDel(col, id) { if (!okFsId(id)) return; await fsReq('DELETE', `/${col}/${id}`); await bumpVersion(); }
+async function bumpVersion() {
+  P.v = Date.now();
+  await fsReq('PATCH', '', { fields: { v: toFS(P.v), por: toFS(SESSION.user) } }, '?updateMask.fieldPaths=v&updateMask.fieldPaths=por');
+}
+
+/* ---------- Sincronização (1 leitura leve a cada 15 s com o app aberto) ---------- */
+const PORTAL_COLS = ['recados', 'compras', 'tarefas'];
+const clip = (s, n) => String(s ?? '').slice(0, n);
+function cleanPortal(col, o) {
+  if (!o || !okFsId(o.id)) return null;
+  const autor = ['Henrique', 'Paula'].includes(o.autor) ? o.autor : '';
+  if (col === 'recados') return { id: o.id, texto: clip(o.texto, 1000), autor, em: Number(o.em) || 0 };
+  if (col === 'tarefas') return { id: o.id, texto: clip(o.texto, 200), autor, para: ['ambos', 'Henrique', 'Paula'].includes(o.para) ? o.para : 'ambos', feita: !!o.feita, feitaPor: clip(o.feitaPor, 10), em: Number(o.em) || 0 };
+  if (col === 'compras') return {
+    id: o.id, nome: clip(o.nome, 80), unidade: clip(o.unidade, 20), preco: Math.max(0, Math.round(Number(o.preco) || 0)),
+    naLista: !!o.naLista, qtd: Math.min(999, Math.max(1, Number(o.qtd) || 1)), pego: !!o.pego, pegoPreco: Math.max(0, Math.round(Number(o.pegoPreco) || 0)), pegoPor: clip(o.pegoPor, 10),
+    hist: (Array.isArray(o.hist) ? o.hist : []).filter(h => h && okDate(h.d) && Number.isFinite(h.p)).slice(-60).map(h => ({ d: h.d, p: Math.round(h.p) })),
+    em: Number(o.em) || 0,
+  };
+  return null;
+}
+async function portalLoad(force) {
+  if (P.busy || !setting('fbRefresh')) return;
+  P.busy = true;
+  try {
+    const meta = await fsReq('GET', '');
+    const v = meta ? fromFS(meta.fields?.v) || 0 : 0;
+    if (force || v !== P.v || !P.ready) {
+      const antes = new Set(P.recados.map(r => r.id));
+      for (const c of PORTAL_COLS) P[c] = (await fsList(c)).map(o => cleanPortal(c, o)).filter(Boolean);
+      const novos = P.ready ? P.recados.filter(r => !antes.has(r.id) && r.autor !== SESSION.user) : [];
+      P.v = v; P.ready = true; P.err = '';
+      for (const r of novos) avisar(`Recado de ${r.autor}`, r.texto);
+      if (PORTAL_VIEWS.includes(curView())) rerender();
+      else if (curView() === 'hub') rerender();
+    }
+  } catch (e) { P.err = e.message; if (PORTAL_VIEWS.includes(curView())) rerender(); }
+  finally { P.busy = false; }
+}
+function portalStart() {
+  clearInterval(P.timer);
+  if (!setting('fbRefresh')) return;
+  portalLoad(true);
+  P.timer = setInterval(() => { if (document.visibilityState === 'visible' && navigator.onLine) portalLoad(); }, 15000);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && SESSION.user && setting('fbRefresh')) portalLoad(); });
+async function avisar(titulo, corpo) {
+  toast(`💌 ${titulo}: ${corpo.slice(0, 60)}`, 5000);
+  try { if (Notification.permission === 'granted') (await navigator.serviceWorker.ready).showNotification(titulo, { body: corpo.slice(0, 140), icon: 'icon-192.png', tag: 'recado' }); } catch { }
+}
+const curView = () => (location.hash.slice(1) || 'hub').split('/')[0];
+const PORTAL_VIEWS = ['mural', 'compras', 'tarefas'];
+function portalGate() {
+  if (!setting('fbRefresh')) return `<div class="card alert soft"><b>Portal desligado neste celular</b><span>${esc(P.err || 'Saia e entre de novo com internet para ligar o Portal.')}</span></div>`;
+  if (!P.ready) return P.err ? `<div class="card alert soft"><b>Não consegui carregar</b><span>${esc(P.err)}</span></div>` : `<p class="muted center">Carregando…</p>`;
+  return '';
+}
+async function portalSave(col, obj, okMsg) {
+  try { await fsSet(col, obj); const i = P[col].findIndex(x => x.id === obj.id); i >= 0 ? (P[col][i] = obj) : P[col].push(obj); rerender(); if (okMsg) toast(okMsg); return true; }
+  catch (e) { toast('Não salvou: ' + (navigator.onLine ? e.message : 'sem internet')); return false; }
+}
+async function portalDelete(col, id, okMsg) {
+  try { await fsDel(col, id); P[col] = P[col].filter(x => x.id !== id); rerender(); if (okMsg) toast(okMsg); }
+  catch (e) { toast('Não apagou: ' + (navigator.onLine ? e.message : 'sem internet')); }
+}
+
+/* ---------- Hub ---------- */
+const HUB = [
+  { sec: 'Finanças', items: [['inicio', '◈', 'Finanças', 'Saldo, entradas e saídas'], ['gastos', '▥', 'Gastos', 'Gráfico do mês'], ['lancamentos', '≡', 'Lançamentos', 'Tudo com comprovante']] },
+  { sec: 'Organização', items: [['compras', '🛒', 'Lista de compras', 'Atualiza para os dois'], ['tarefas', '✓', 'Tarefas da casa', 'Quem faz o quê'], ['_cardapio', '🍽', 'Cardápio', 'Em breve'], ['_viagens', '✈', 'Viagens', 'Em breve']] },
+  { sec: 'Comunicação', items: [['mural', '💌', 'Mural de recados', 'Bilhetes um pro outro'], ['_chat', '💬', 'Chat', 'Em breve']] },
+  { sec: 'Rotina', items: [['calendario', '▦', 'Calendário', 'Seus lançamentos por dia'], ['_agenda', '⏰', 'Agenda do casal', 'Em breve']] },
+  { sec: 'Relacionamento', items: [['_memorias', '📸', 'Memórias e álbum', 'Em breve'], ['_sonhos', '✨', 'Sonhos', 'Em breve'], ['_roleta', '🎡', 'Roletas', 'Em breve']] },
+  { sec: 'Utilidades', items: [['documentos', '▤', 'Documentos', 'Pensão, IR, contratos'], ['_util', '🔑', 'Wi-Fi e assinaturas', 'Em breve'], ['config', '⚙', 'Configurações', 'Senha, Drive, backup']] },
+];
+function renderHub() {
+  const outro = SESSION.user === 'Henrique' ? 'Paula' : 'Henrique';
+  const naLista = P.compras.filter(c => c.naLista && !c.pego).length;
+  const minhas = P.tarefas.filter(t => !t.feita && (t.para === 'ambos' || t.para === SESSION.user)).length;
+  const ultimo = [...P.recados].sort((a, b) => b.em - a.em)[0];
+  const badge = { compras: naLista ? `${naLista} na lista` : '', tarefas: minhas ? `${minhas} pendente${minhas > 1 ? 's' : ''}` : '', mural: P.recados.length ? `${P.recados.length}` : '' };
+  const h = new Date().getHours();
+  return `
+  <header class="hero hub-hero">
+    <div class="hero-deco"></div>
+    <p class="hello">${h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite'}, ${esc(SESSION.user)}</p>
+    <h1>Portal do Casal</h1>
+  </header>
+  ${portalGate() && setting('fbRefresh') ? '' : portalGate()}
+  ${ultimo ? `<a class="card hub-recado" href="#mural"><small>${ultimo.autor === SESSION.user ? 'Seu último recado' : `Recado de ${esc(ultimo.autor)}`} · ${quando(ultimo.em)}</small><p>${esc(ultimo.texto.slice(0, 140))}</p></a>` : ''}
+  ${HUB.map(g => `<h3 class="section">${g.sec}</h3><div class="hub-grid">${g.items.map(([v, ic, t, sub]) => v.startsWith('_')
+    ? `<div class="hub-tile soon"><i>${ic}</i><b>${t}</b><small>${sub}</small></div>`
+    : `<a class="hub-tile" href="#${v}"><i>${ic}</i><b>${t}</b><small>${badge[v] ? `<span class="pill">${badge[v]}</span>` : sub}</small></a>`).join('')}</div>`).join('')}
+  <p class="muted small center">Feito para ${esc(SESSION.user)} e ${esc(outro)} ♥</p>`;
+}
+function quando(ms) {
+  if (!ms) return '';
+  const d = (Date.now() - ms) / 60000;
+  if (d < 1) return 'agora'; if (d < 60) return `há ${Math.floor(d)} min`; if (d < 1440) return `há ${Math.floor(d / 60)} h`;
+  return fmtDate(isoDate(new Date(ms)));
+}
+
+/* ---------- Mural de recados ---------- */
+function renderMural() {
+  const g = portalGate();
+  const list = [...P.recados].sort((a, b) => b.em - a.em);
+  return `
+  <h2 class="title">Mural de recados</h2>
+  ${g || `
+  <div class="card mural-new">
+    <textarea id="recado-txt" maxlength="1000" rows="3" placeholder="Escreva um recado para ${SESSION.user === 'Henrique' ? 'a Paula' : 'o Henrique'}…"></textarea>
+    <div class="row-end"><button class="btn primary" data-action="recado-add">Colar no mural</button></div>
+  </div>
+  ${'Notification' in window && Notification.permission === 'default' ? `<button class="card alert soft" data-action="notif-ok"><b>🔔 Avisar quando chegar recado</b><span>Toque para permitir os avisos do app</span></button>` : ''}
+  <div class="mural">${list.map(r => `<div class="postit ${r.autor === SESSION.user ? 'meu' : 'dele'}"><p>${esc(r.texto)}</p><div class="postit-foot"><small>${esc(r.autor)} · ${quando(r.em)}</small><button class="x-inline" data-action="recado-del" data-id="${r.id}" aria-label="Tirar do mural">×</button></div></div>`).join('') || emptyState('Nenhum recado ainda. Que tal deixar o primeiro?')}</div>
+  <p class="muted small center">Os avisos chegam enquanto o app estiver aberto ou em segundo plano. Aviso com o app fechado vem numa próxima etapa.</p>`}`;
+}
+
+/* ---------- Tarefas da casa ---------- */
+function renderTarefas() {
+  const g = portalGate();
+  const abertas = P.tarefas.filter(t => !t.feita).sort((a, b) => a.em - b.em), feitas = P.tarefas.filter(t => t.feita).sort((a, b) => b.em - a.em).slice(0, 30);
+  const row = t => `<label class="row check-row task ${t.feita ? 'done' : ''}"><input type="checkbox" data-input="tarefa-ok" data-id="${t.id}" ${t.feita ? 'checked' : ''}><span class="row-main"><b>${esc(t.texto)}</b><small>${t.para === 'ambos' ? 'Os dois' : esc(t.para)}${t.feita && t.feitaPor ? ` · feita por ${esc(t.feitaPor)}` : ''}</small></span><button class="x-inline" data-action="tarefa-del" data-id="${t.id}" aria-label="Apagar">×</button></label>`;
+  return `
+  <h2 class="title">Tarefas da casa</h2>
+  ${g || `
+  <div class="card">
+    <input id="tarefa-txt" maxlength="200" placeholder="Ex.: lavar a louça, levar o lixo…">
+    <div class="chips">${['ambos', 'Henrique', 'Paula'].map(p => `<button class="chip ${(P.tarefaPara || 'ambos') === p ? 'on' : ''}" data-action="tarefa-para" data-k="${p}">${p === 'ambos' ? 'Os dois' : p}</button>`).join('')}</div>
+    <button class="btn primary full" data-action="tarefa-add">Adicionar tarefa</button>
+  </div>
+  ${abertas.map(row).join('') || emptyState('Nada pendente. Casa em ordem! ✨')}
+  ${feitas.length ? `<h3 class="section">Feitas</h3>${feitas.map(row).join('')}` : ''}`}`;
+}
+
+/* ---------- Lista de compras com histórico de preço ---------- */
+const mesDe = d => d.slice(0, 7);
+function precoMes(c, mes) { const h = c.hist.filter(x => mesDe(x.d) === mes); return h.length ? h[h.length - 1].p : null; }
+function precoAntes(c, mes) { const h = c.hist.filter(x => mesDe(x.d) < mes); return h.length ? h[h.length - 1].p : null; }
+function setaPreco(c, novo) {
+  const ant = precoAntes(c, mesDe(today())) ?? (c.hist.length ? c.hist[c.hist.length - 1].p : null);
+  if (ant == null || !novo || ant === novo) return '';
+  const pct = Math.round((novo - ant) / ant * 100);
+  return novo > ant ? `<span class="preco up">▲ ${pct}%</span>` : `<span class="preco down">▼ ${-pct}%</span>`;
+}
+function renderCompras() {
+  const g = portalGate();
+  const tab = P.tab;
+  const lista = P.compras.filter(c => c.naLista).sort((a, b) => (a.pego - b.pego) || a.nome.localeCompare(b.nome));
+  const pegos = lista.filter(c => c.pego);
+  const previsto = pegos.reduce((s, c) => s + (c.pegoPreco || c.preco) * c.qtd, 0);
+  const estimado = lista.filter(c => !c.pego).reduce((s, c) => s + c.preco * c.qtd, 0);
+  return `
+  <h2 class="title">Lista de compras</h2>
+  <div class="seg tabs3">${[['lista', 'Lista'], ['catalogo', 'Produtos'], ['balanco', 'Preços']].map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-action="compras-tab" data-k="${k}">${l}</button>`).join('')}</div>
+  ${g || (tab === 'lista' ? `
+  <div class="card add-item">
+    <input id="item-busca" list="catalogo-dl" maxlength="80" placeholder="Adicionar item (ex.: arroz 5 kg)">
+    <datalist id="catalogo-dl">${P.compras.filter(c => !c.naLista).map(c => `<option value="${esc(c.nome)}">`).join('')}</datalist>
+    <button class="btn primary" data-action="item-add">+</button>
+  </div>
+  ${lista.map(c => `<div class="row item ${c.pego ? 'done' : ''}">
+    <input type="checkbox" class="big-check" data-input="item-pego" data-id="${c.id}" ${c.pego ? 'checked' : ''} aria-label="Peguei">
+    <span class="row-main" data-action="item-edit" data-id="${c.id}"><b>${c.qtd > 1 ? c.qtd + '× ' : ''}${esc(c.nome)}</b><small>${c.pego ? `peguei por ${money(c.pegoPreco || c.preco)} ${setaPreco(c, c.pegoPreco)}${c.pegoPor && c.pegoPor !== SESSION.user ? ` · ${esc(c.pegoPor)}` : ''}` : c.preco ? `último preço ${money(c.preco)}${c.unidade ? ' / ' + esc(c.unidade) : ''}` : 'sem preço ainda'}</small></span>
+    <button class="x-inline" data-action="item-tirar" data-id="${c.id}" aria-label="Tirar da lista">×</button></div>`).join('') || emptyState('Lista vazia. Adicione o que falta em casa.')}
+  ${lista.length ? `<div class="card compras-tot"><span>Falta pegar ≈ <b>${money(estimado)}</b></span><span>No carrinho: <b>${money(previsto)}</b></span></div>` : ''}
+  ${pegos.length ? `<button class="btn primary full big" data-action="compra-fechar">Fechar compra e lançar ${money(previsto)}</button><p class="muted small center">Abre o lançamento já preenchido para você conferir o valor e anexar o cupom.</p>` : ''}`
+  : tab === 'catalogo' ? `
+  <p class="muted small">Todo produto que já entrou na lista fica salvo aqui com o histórico de preço. Toque para editar.</p>
+  ${[...P.compras].sort((a, b) => a.nome.localeCompare(b.nome)).map(c => `<div class="row"><span class="row-main" data-action="item-edit" data-id="${c.id}"><b>${esc(c.nome)}</b><small>${c.preco ? money(c.preco) : 'sem preço'}${c.unidade ? ' / ' + esc(c.unidade) : ''} · ${c.hist.length} registro${c.hist.length === 1 ? '' : 's'} de preço</small></span>${c.naLista ? '<span class="pill">na lista</span>' : `<button class="btn small ghost" data-action="item-voltar" data-id="${c.id}">+ lista</button>`}</div>`).join('') || emptyState('Nenhum produto ainda.')}`
+  : renderBalanco())}`;
+}
+function renderBalanco() {
+  const mes = mesDe(today());
+  const rows = P.compras.map(c => ({ c, agora: precoMes(c, mes), antes: precoAntes(c, mes) })).filter(x => x.agora != null && x.antes != null);
+  const subiu = rows.filter(x => x.agora > x.antes).sort((a, b) => (b.agora / b.antes) - (a.agora / a.antes));
+  const desceu = rows.filter(x => x.agora < x.antes).sort((a, b) => (a.agora / a.antes) - (b.agora / b.antes));
+  const media = rows.length ? rows.reduce((s, x) => s + (x.agora - x.antes) / x.antes, 0) / rows.length * 100 : 0;
+  const li = x => `<div class="row"><span class="row-main"><b>${esc(x.c.nome)}</b><small>${money(x.antes)} → ${money(x.agora)}</small></span>${setaPrecoFix(x.antes, x.agora)}</div>`;
+  return `
+  <div class="card balanco"><span class="muted small">Variação média dos produtos este mês</span>
+    <b class="${media > 0 ? 'out' : media < 0 ? 'in' : ''}">${rows.length ? `${media > 0 ? '▲' : media < 0 ? '▼' : '='} ${Math.abs(media).toFixed(1).replace('.', ',')}%` : '—'}</b>
+    <small class="muted">${rows.length ? `${rows.length} produto${rows.length > 1 ? 's' : ''} comprados este mês e antes · ${subiu.length} subiram · ${desceu.length} baixaram` : 'Aparece quando um produto for comprado em dois meses diferentes.'}</small></div>
+  ${subiu.length ? `<h3 class="section">Subiram</h3>${subiu.map(li).join('')}` : ''}
+  ${desceu.length ? `<h3 class="section">Baixaram</h3>${desceu.map(li).join('')}` : ''}`;
+}
+const setaPrecoFix = (a, n) => { const pct = Math.round((n - a) / a * 100); return n > a ? `<span class="preco up">▲ ${pct}%</span>` : `<span class="preco down">▼ ${-pct}%</span>`; };
+function normNome(s) { return s.trim().replace(/\s+/g, ' ').slice(0, 80); }
+async function itemAdd() {
+  const el = $('#item-busca'); const nome = normNome(el.value); if (!nome) return;
+  const ex = P.compras.find(c => c.nome.toLowerCase() === nome.toLowerCase());
+  const obj = ex ? { ...ex, naLista: true, pego: false, pegoPreco: 0, qtd: 1 } : { id: uid(), nome, unidade: '', preco: 0, naLista: true, qtd: 1, pego: false, pegoPreco: 0, pegoPor: '', hist: [], em: Date.now() };
+  el.value = '';
+  await portalSave('compras', obj);
+  $('#item-busca')?.focus();
+}
+function openItem(id) {
+  const c = P.compras.find(x => x.id === id); if (!c) return;
+  F = { kind: 'item', id, nome: c.nome, unidade: c.unidade, preco: c.preco ? (c.preco / 100).toFixed(2).replace('.', ',') : '', qtd: String(c.qtd) };
+  const h = [...c.hist].reverse().slice(0, 12);
+  openSheet(`
+    <div class="sheet-head"><button class="icon-btn" data-action="close-sheet">✕</button><h2>Produto</h2><span></span></div>
+    <label class="field"><span>Nome</span><input value="${esc(F.nome)}" maxlength="80" data-input="f" data-k="nome"></label>
+    <div class="grid2"><label class="field"><span>Preço de referência</span><input inputmode="decimal" value="${esc(F.preco)}" data-input="f" data-k="preco" placeholder="0,00"></label>
+    <label class="field"><span>Unidade</span><input value="${esc(F.unidade)}" maxlength="20" data-input="f" data-k="unidade" placeholder="kg, pacote, un…"></label></div>
+    <label class="field"><span>Quantidade na lista</span><input inputmode="numeric" value="${esc(F.qtd)}" data-input="f" data-k="qtd"></label>
+    <h3 class="section">Histórico de preço</h3>
+    ${h.length ? h.map((x, i) => { const prev = h[i + 1]; return `<div class="row"><span class="row-main"><b>${money(x.p)}</b><small>${fmtDate(x.d)}</small></span>${prev && prev.p !== x.p ? setaPrecoFix(prev.p, x.p) : ''}</div>`; }).join('') : '<p class="muted small">O preço entra aqui toda vez que vocês marcarem o item como pego.</p>'}
+    <div class="sheet-actions"><button class="btn ghost danger" data-action="item-apagar">Apagar produto</button><button class="btn primary grow" data-action="item-salvar">Salvar</button></div>
+  `);
+}
+async function itemSalvar() {
+  const c = P.compras.find(x => x.id === F.id); if (!c) return;
+  const nome = normNome(F.nome || ''); if (!nome) return toast('Informe o nome.');
+  const p = F.preco ? parseMoney(F.preco) : 0; if (isNaN(p) || p < 0) return toast('Preço inválido.');
+  if (await portalSave('compras', { ...c, nome, unidade: clip(F.unidade, 20).trim(), preco: p, qtd: Math.min(999, Math.max(1, parseInt(F.qtd) || 1)) }, 'Produto salvo ✓')) closeSheet();
+}
+function pedirPreco(c) {
+  F = { kind: 'pego', id: c.id, preco: ((c.pegoPreco || c.preco) / 100).toFixed(2).replace('.', ',') };
+  openSheet(`
+    <div class="sheet-head"><button class="icon-btn" data-action="close-sheet">✕</button><h2>${esc(c.nome)}</h2><span></span></div>
+    <label class="field big"><span>Preço${c.unidade ? ' por ' + esc(c.unidade) : ''} hoje</span><input inputmode="decimal" value="${c.preco || c.pegoPreco ? esc(F.preco) : ''}" placeholder="0,00" data-input="f" data-k="preco" id="pego-preco"></label>
+    ${c.preco ? `<p class="hint info">Último preço: ${money(c.preco)}. Se mudou, digite o novo e o app mostra se subiu ou baixou.</p>` : ''}
+    <div class="sheet-actions"><button class="btn ghost" data-action="pego-sem">Sem preço</button><button class="btn primary grow" data-action="pego-ok">Peguei ✓</button></div>
+  `);
+  setTimeout(() => $('#pego-preco')?.select(), 50);
+}
+async function marcarPego(id, precoTxt) {
+  const c = P.compras.find(x => x.id === id); if (!c) return;
+  const p = precoTxt ? parseMoney(precoTxt) : 0;
+  if (precoTxt && (isNaN(p) || p < 0)) return toast('Preço inválido.');
+  const hist = [...c.hist];
+  if (p) { const t = today(); const i = hist.findIndex(x => x.d === t); i >= 0 ? (hist[i] = { d: t, p }) : hist.push({ d: t, p }); }
+  closeSheet();
+  await portalSave('compras', { ...c, pego: true, pegoPreco: p, pegoPor: SESSION.user, preco: p || c.preco, hist: hist.slice(-60) });
+}
+function fecharCompra() {
+  const pegos = P.compras.filter(c => c.naLista && c.pego);
+  const total = pegos.reduce((s, c) => s + (c.pegoPreco || c.preco) * c.qtd, 0);
+  P.fechando = pegos.map(c => c.id);
+  openEntry(null, { fromCompra: true, type: 'out', category: 'mercado', amount: (total / 100).toFixed(2).replace('.', ','), motivo: `Mercado (${pegos.length} ${pegos.length === 1 ? 'item' : 'itens'})`, paraQue: pegos.map(c => (c.qtd > 1 ? c.qtd + '× ' : '') + c.nome).join(', ').slice(0, 300) });
+  toast('Confira o valor do cupom e anexe a foto.', 3500);
+}
+async function compraLancada() {
+  const ids = P.fechando || []; P.fechando = null;
+  for (const id of ids) { const c = P.compras.find(x => x.id === id); if (c) await portalSave('compras', { ...c, naLista: false, pego: false, pegoPreco: 0, qtd: 1 }); }
+  if (ids.length) toast('Compra lançada e lista limpa ✓');
+}
+
+/* ---------- Ações do Portal ---------- */
+async function portalAction(a, d) {
+  switch (a) {
+    case 'notif-ok': try { await Notification.requestPermission(); } catch { } rerender(); return true;
+    case 'recado-add': {
+      const t = $('#recado-txt').value.trim(); if (!t) { toast('Escreva o recado.'); return true; }
+      if (await portalSave('recados', { id: uid(), texto: t.slice(0, 1000), autor: SESSION.user, em: Date.now() }, 'Recado colado no mural 💌')) $('#recado-txt') && ($('#recado-txt').value = '');
+      return true;
+    }
+    case 'recado-del': if (confirm('Tirar este recado do mural?')) await portalDelete('recados', d.id, 'Recado removido.'); return true;
+    case 'tarefa-para': P.tarefaPara = d.k; $$('[data-action=tarefa-para]').forEach(b => b.classList.toggle('on', b.dataset.k === d.k)); return true;
+    case 'tarefa-add': {
+      const t = $('#tarefa-txt').value.trim(); if (!t) { toast('Escreva a tarefa.'); return true; }
+      await portalSave('tarefas', { id: uid(), texto: t.slice(0, 200), autor: SESSION.user, para: P.tarefaPara || 'ambos', feita: false, feitaPor: '', em: Date.now() });
+      return true;
+    }
+    case 'tarefa-del': if (confirm('Apagar esta tarefa?')) await portalDelete('tarefas', d.id); return true;
+    case 'compras-tab': P.tab = d.k; rerender(); return true;
+    case 'item-add': await itemAdd(); return true;
+    case 'item-edit': openItem(d.id); return true;
+    case 'item-salvar': await itemSalvar(); return true;
+    case 'item-apagar': if (confirm('Apagar este produto e o histórico de preço dele?')) { closeSheet(); await portalDelete('compras', F.id, 'Produto apagado.'); } return true;
+    case 'item-tirar': { const c = P.compras.find(x => x.id === d.id); if (c) await portalSave('compras', { ...c, naLista: false, pego: false, pegoPreco: 0, qtd: 1 }, 'Tirado da lista (continua nos Produtos).'); return true; }
+    case 'item-voltar': { const c = P.compras.find(x => x.id === d.id); if (c) await portalSave('compras', { ...c, naLista: true, pego: false, pegoPreco: 0, qtd: 1 }, 'Voltou para a lista ✓'); return true; }
+    case 'pego-ok': await marcarPego(F.id, F.preco); return true;
+    case 'pego-sem': await marcarPego(F.id, ''); return true;
+    case 'compra-fechar': fecharCompra(); return true;
+  }
+  return false;
+}
+async function portalInput(k, el) {
+  if (k === 'tarefa-ok') {
+    const t = P.tarefas.find(x => x.id === el.dataset.id); if (!t) return true;
+    await portalSave('tarefas', { ...t, feita: el.checked, feitaPor: el.checked ? SESSION.user : '' }, el.checked ? 'Feito! ✓' : '');
+    return true;
+  }
+  if (k === 'item-pego') {
+    const c = P.compras.find(x => x.id === el.dataset.id); if (!c) return true;
+    if (el.checked) { el.checked = false; pedirPreco(c); }
+    else await portalSave('compras', { ...c, pego: false, pegoPreco: 0, pegoPor: '' });
+    return true;
+  }
+  return false;
+}
