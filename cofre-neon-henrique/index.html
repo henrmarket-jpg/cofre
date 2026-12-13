@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#04070a">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Cofre Neon</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="theme.css">
+<script>window.APP_CONFIG = {"id": "henrique", "name": "Cofre Neon", "owner": "Henrique", "db": "cofre-henrique", "theme": "neon"};</script>
+</head>
+<body class="theme-neon">
+<div class="bg-deco" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+<main id="view"></main>
+<button class="fab" data-action="new-entry" aria-label="Novo lançamento">+</button>
+<nav class="nav">
+  <a href="#inicio" data-view="inicio"><i>⌂</i>Início</a>
+  <a href="#lancamentos" data-view="lancamentos"><i>≡</i>Lançamentos</a>
+  <a href="#calendario" data-view="calendario"><i>▦</i>Calendário</a>
+  <a href="#eventos" data-view="eventos"><i>★</i>Eventos</a>
+  <a href="#mais" data-view="mais"><i>⋯</i>Mais</a>
+</nav>
+<div id="sheet" class="sheet"></div>
+<div id="viewer"></div>
+<div id="scanner"></div>
+<div id="lock"></div>
+<div id="toast" role="status"></div>
+<div id="print"></div>
+<script src="app.js"></script>
+</body>
+</html>
