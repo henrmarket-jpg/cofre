@@ -1,8 +1,8 @@
 {
-  "name": "Cofrinho Sakura",
-  "short_name": "Cofrinho",
+  "name": "Portal do Casal",
+  "short_name": "Portal",
   "id": "./",
-  "start_url": "./#inicio",
+  "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",

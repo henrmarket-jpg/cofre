@@ -4,8 +4,8 @@
 
 const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzPtoH8tpysDEmRybTfvgzvPqQQyVVchMv5knBv_QMYIG5oBDCxtqug_StPSxImuYL7/exec';
 const PROFILES = {
-  Henrique: { id: 'henrique', owner: 'Henrique', name: 'Cofre Neon', db: 'cofre-henrique', theme: 'neon', folder: 'cofre-neon-henrique', color: '#04070a' },
-  Paula: { id: 'paula', owner: 'Paula', name: 'Cofrinho Sakura', db: 'cofre-paula', theme: 'sakura', folder: 'cofrinho-sakura-paula', color: '#ffe4ee' },
+  Henrique: { id: 'henrique', owner: 'Henrique', name: 'Portal do Casal', db: 'cofre-henrique', theme: 'neon', folder: 'cofre-neon-henrique', color: '#04070a' },
+  Paula: { id: 'paula', owner: 'Paula', name: 'Portal do Casal', db: 'cofre-paula', theme: 'sakura', folder: 'cofrinho-sakura-paula', color: '#ffe4ee' },
 };
 let CFG = { ...window.APP_CONFIG };
 const SESSION = { user: null };
@@ -269,8 +269,8 @@ function renderHome() {
   return `
   <header class="hero">
     <div class="hero-deco"></div>
-    <p class="hello">Finanças de ${esc(CFG.owner)}</p>
-    <h1>${esc(CFG.name)}</h1>
+    <p class="hello">${CFG.theme === 'neon' ? 'Cofre Neon' : 'Cofrinho Sakura'} · ${esc(CFG.owner)}</p>
+    <h1>Finanças</h1>
   </header>
   ${accountCard()}
   <div class="quick"><a class="chip" href="#lancamentos">≡ Lançamentos</a><a class="chip" href="#gastos">◔ Gastos</a><a class="chip" href="#calendario">▦ Calendário</a><a class="chip" href="#relatorios">▥ Relatórios</a></div>
