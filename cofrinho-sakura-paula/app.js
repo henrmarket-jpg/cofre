@@ -141,25 +141,49 @@ async function saveFile(blob, name) {
   await dbPut('files', rec);
   return { id, name: rec.name, mime: rec.mime, size: rec.size };
 }
+function attMeta(id) {
+  for (const it of [...S.entries, ...S.docs]) { const a = (it.attachments || []).find(x => x.id === id); if (a) return { att: a, owner: it }; }
+  return null;
+}
 async function deleteFile(id) {
   const f = await dbGet('files', id);
-  if (f?.driveId) { const q = JSON.parse(setting('driveDeletes') || '[]'); q.push(f.driveId); setting('driveDeletes', JSON.stringify(q)); }
+  const driveId = f?.driveId || attMeta(id)?.att.driveId;
+  if (driveId) { const q = JSON.parse(setting('driveDeletes') || '[]'); q.push(driveId); setting('driveDeletes', JSON.stringify(q)); }
   await dbDel('files', id);
 }
-const urlCache = new Map();
+const urlCache = new Map(), fullCache = new Map();
+// Miniatura (ou o arquivo, se ainda estiver inteiro no celular)
 async function fileURL(id) {
   if (urlCache.has(id)) return urlCache.get(id);
-  const f = await dbGet('files', id); if (!f) return null;
+  const f = await dbGet('files', id); if (!f || !f.blob) return null;
   const u = URL.createObjectURL(f.blob); urlCache.set(id, u); return u;
 }
+// Arquivo em tamanho real: do celular, ou baixado do Drive
+async function fullBlob(id) {
+  const f = await dbGet('files', id);
+  if (f?.blob && !f.thumbOnly) return f.blob;
+  if (fullCache.has(id)) return fullCache.get(id);
+  const driveId = f?.driveId || attMeta(id)?.att.driveId;
+  if (!driveId || !driveReady()) return f?.blob || null;
+  try {
+    const r = await scriptCall('get', { driveId });
+    const b = b64ToBlob(r.data, r.mime); fullCache.set(id, b); return b;
+  } catch { return f?.blob || null; }
+}
+async function fullURL(id) { const b = await fullBlob(id); return b ? URL.createObjectURL(b) : null; }
 async function openFile(id) {
-  const f = await dbGet('files', id); if (!f) return toast('Arquivo não encontrado neste celular.');
-  const u = await fileURL(id);
-  if (f.mime.startsWith('image/')) {
-    $('#viewer').innerHTML = `<img src="${u}" alt="${esc(f.name)}"><div class="viewer-bar"><span>${esc(f.name)} · ${fmtBytes(f.size)}</span><button class="btn" data-action="close-viewer">Fechar</button></div>`;
+  const meta = attMeta(id)?.att || {}; const f = await dbGet('files', id);
+  const mime = f?.mime || meta.mime || '', name = f?.name || meta.name || 'arquivo';
+  const needDrive = !f || f.thumbOnly || !f.blob;
+  if (needDrive) toast('Buscando no Google Drive…', 6000);
+  const b = await fullBlob(id);
+  if (!b) return toast(navigator.onLine ? 'Não achei esse arquivo.' : 'Sem internet: o original está no Drive.');
+  const u = URL.createObjectURL(b);
+  if (mime.startsWith('image/')) {
+    $('#viewer').innerHTML = `<img src="${u}" alt="${esc(name)}"><div class="viewer-bar"><span>${esc(name)} · ${fmtBytes(b.size)}${needDrive && f?.thumbOnly && b === f.blob ? ' · miniatura (sem internet)' : ''}</span><button class="btn" data-action="close-viewer">Fechar</button></div>`;
     $('#viewer').classList.add('open');
   } else {
-    const a = document.createElement('a'); a.href = u; a.target = '_blank'; a.download = f.name; a.click();
+    const a = document.createElement('a'); a.href = u; a.target = '_blank'; a.download = name; a.click();
   }
 }
 
@@ -243,7 +267,7 @@ function renderHome() {
   ${pend ? `<button class="card alert" data-action="go-pend"><b>${pend} lançamento${pend > 1 ? 's' : ''} sem comprovante</b><span>Toque para ver e anexar</span></button>` : ''}
   ${r.nRevisar ? `<div class="card alert soft"><b>${r.nRevisar} entrada${r.nRevisar > 1 ? 's' : ''} para revisar com contador neste mês</b></div>` : ''}
   ${venc ? `<button class="card alert soft" data-action="review-discard"><b>${venc} item${venc > 1 ? 's' : ''} já pode${venc > 1 ? 'm' : ''} ser descartado${venc > 1 ? 's' : ''}</b><span>Revisar com calma</span></button>` : ''}
-  ${setting('driveClient') && (days === null || days >= 7) ? `<button class="card alert" data-action="go-config"><b>${days === null ? 'Ainda não sincronizou com o Drive' : `Sem sincronizar há ${days} dias`}</b><span>Toque para sincronizar</span></button>` : ''}
+  ${driveCard(days)}
   ${!S.entries.length ? emptyState('Nenhum lançamento ainda. Toque no + para começar.') : ''}
   `;
 }
@@ -382,7 +406,8 @@ function renderReports() {
 
 function renderConfig() {
   const hasPin = !!setting('pinHash');
-  const client = setting('driveClient') || '';
+  const surl = setting('scriptUrl') || '', skey = setting('scriptKey') || '';
+  const pend = pendingUploads();
   const last = setting('lastSync');
   return `
   <h2 class="title">Configurações</h2>
@@ -394,11 +419,15 @@ function renderConfig() {
   </section>
   <section class="card">
     <h3>Google Drive</h3>
-    <p class="muted small">Copia tudo para a pasta “Comprovantes - ${esc(CFG.owner)}” na conta Google que vocês escolherem. O app só enxerga os arquivos que ele mesmo criou.</p>
-    <label class="field"><span>ID do cliente OAuth (veja o guia)</span><input data-input="drive-client" value="${esc(client)}" placeholder="xxxx.apps.googleusercontent.com"></label>
-    <button class="btn full" data-action="drive-sync" ${client ? '' : 'disabled'}>Sincronizar agora</button>
-    <button class="btn ghost full" data-action="drive-restore" ${client ? '' : 'disabled'}>Restaurar do Drive (celular novo)</button>
-    <p class="muted small">${last ? 'Última sincronização: ' + new Date(Number(last)).toLocaleString('pt-BR') : 'Ainda não sincronizado.'}</p>
+    <p class="muted small">Tudo que você lança fica guardado no celular e sobe sozinho para o Drive assim que tiver internet, organizado em “Comprovantes - ${esc(CFG.owner)} / Ano / Mês”, com uma planilha de todos os lançamentos.</p>
+    <p class="hint warn">Dica: use uma <b>conta Google pouco usada</b>, só para os comprovantes. Assim sobra mais espaço dos 15 GB grátis.</p>
+    <label class="field"><span>Endereço do porteiro do Drive</span><input data-input="script-url" value="${esc(surl)}" placeholder="https://script.google.com/macros/s/…/exec"></label>
+    <label class="field"><span>Chave secreta</span><input data-input="script-key" value="${esc(skey)}" placeholder="cole a chave aqui" autocomplete="off"></label>
+    <label class="check"><input type="checkbox" data-input="delete-local" ${setting('deleteLocal') !== '0' ? 'checked' : ''}> Depois que subir, apagar a foto do celular (fica só uma miniatura)</label>
+    <button class="btn full" data-action="drive-test" ${surl && skey ? '' : 'disabled'}>Testar conexão</button>
+    <button class="btn ghost full" data-action="drive-sync" ${surl && skey ? '' : 'disabled'}>Enviar agora${pend ? ` (${pend} pendente${pend > 1 ? 's' : ''})` : ''}</button>
+    <button class="btn ghost full" data-action="drive-restore" ${surl && skey ? '' : 'disabled'}>Restaurar do Drive (celular novo)</button>
+    <p class="muted small" id="drive-info">${last ? 'Último envio: ' + new Date(Number(last)).toLocaleString('pt-BR') : 'Ainda não enviado.'}</p>
   </section>
   <section class="card">
     <h3>Backup em arquivo</h3>
@@ -411,7 +440,7 @@ function renderConfig() {
     <p class="muted small" id="storage-info">Calculando…</p>
     <button class="btn ghost full" data-action="review-discard">Revisar o que já pode ser descartado</button>
   </section>
-  <p class="muted small center">${esc(CFG.name)} · dados salvos só neste celular${client ? ' e no seu Drive' : ''}.</p>
+  <p class="muted small center">${esc(CFG.name)} · dados salvos neste celular${driveReady() ? ' e no Google Drive' : ''}.</p>
   `;
 }
 
@@ -462,7 +491,7 @@ function thumbHTML(f) {
   return `<div class="thumb">${isImg ? `<img ${src} alt="" data-action="${f.saved ? 'open-file' : ''}" data-id="${f.id}">` : `<button class="pdf" data-action="${f.saved ? 'open-file' : ''}" data-id="${f.id}">PDF<small>${esc(f.name.slice(0, 18))}</small></button>`}<button class="x" data-action="rm-attach" data-id="${f.id}" aria-label="Remover">×</button></div>`;
 }
 async function hydrateThumbs(root = document) {
-  for (const img of $$('img[data-thumb]', root)) { const u = await fileURL(img.dataset.thumb); if (u) img.src = u; img.removeAttribute('data-thumb'); }
+  for (const img of $$('img[data-thumb]', root)) { const u = await fileURL(img.dataset.thumb); if (u) img.src = u; else img.replaceWith(Object.assign(document.createElement('button'), { className: 'pdf', textContent: '☁', title: 'No Drive', onclick: () => openFile(img.dataset.id) })); img.removeAttribute('data-thumb'); }
 }
 
 function entryWarnings() {
@@ -699,7 +728,7 @@ async function printPack(list, title, subtitle) {
     if (!atts.length && !e.nfce) continue;
     html += `<div class="p-item"><b>${fmtDate(e.date)} · ${esc(tituloDe(e))} · ${money(e.amount)}</b>${e.nfce ? `<p>NFC-e chave ${esc(e.nfce.chave)}</p>` : ''}<div class="p-imgs">`;
     for (const a of atts) {
-      if (a.mime.startsWith('image/')) { const u = await fileURL(a.id); html += `<figure><img src="${u}"><figcaption>${a.slot === 'nota' ? 'Nota' : a.slot === 'pagamento' ? 'Pagamento' : 'Comprovante'}</figcaption></figure>`; }
+      if (a.mime.startsWith('image/')) { const u = await fullURL(a.id) || await fileURL(a.id); html += `<figure><img src="${u}"><figcaption>${a.slot === 'nota' ? 'Nota' : a.slot === 'pagamento' ? 'Pagamento' : 'Comprovante'}</figcaption></figure>`; }
       else html += `<p class="p-pdf">PDF anexado: ${esc(a.name)} (está no app e no backup)</p>`;
     }
     html += '</div></div>';
@@ -810,7 +839,7 @@ async function printFull() {
     if (!atts.length && !e.nfce) continue;
     h += `<div class="p-item"><b>[${i}] ${fmtDate(e.date)} · ${esc(tituloDe(e))} · ${money(e.amount)}</b>${e.nfce ? `<p>Nota eletrônica (NFC-e), chave ${esc(e.nfce.chave)}${e.nfce.url ? ' · consulta: ' + esc(e.nfce.url) : ''}</p>` : ''}<div class="p-imgs">`;
     for (const a of atts) {
-      if (a.mime.startsWith('image/')) { const u = await fileURL(a.id); if (u) h += `<figure><img src="${u}"><figcaption>${a.slot === 'nota' ? 'Nota / cupom' : a.slot === 'pagamento' ? 'Comprovante de pagamento' : 'Comprovante de recebimento'}</figcaption></figure>`; }
+      if (a.mime.startsWith('image/')) { const u = await fullURL(a.id) || await fileURL(a.id); if (u) h += `<figure><img src="${u}"><figcaption>${a.slot === 'nota' ? 'Nota / cupom' : a.slot === 'pagamento' ? 'Comprovante de pagamento' : 'Comprovante de recebimento'}</figcaption></figure>`; }
       else h += `<p class="p-pdf">Arquivo PDF anexado: ${esc(a.name)} (enviado à parte)</p>`;
     }
     h += '</div></div>';
@@ -821,7 +850,7 @@ async function printFull() {
     for (const d of docAtts) {
       h += `<div class="p-item"><b>${esc(d.name)}</b><div class="p-imgs">`;
       for (const a of d.attachments) {
-        if (a.mime.startsWith('image/')) { const u = await fileURL(a.id); if (u) h += `<figure><img src="${u}"></figure>`; }
+        if (a.mime.startsWith('image/')) { const u = await fullURL(a.id) || await fileURL(a.id); if (u) h += `<figure><img src="${u}"></figure>`; }
         else h += `<p class="p-pdf">Arquivo PDF: ${esc(a.name)} (enviado à parte)</p>`;
       }
       h += '</div></div>';
@@ -841,7 +870,7 @@ const blobToB64 = b => new Promise(r => { const fr = new FileReader(); fr.onload
 const b64ToBlob = (b64, type) => { const bin = atob(b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Blob([u], { type }); };
 async function buildData(withFiles) {
   const data = { app: 'cofre-comprovantes', owner: CFG.owner, version: 1, exportedAt: new Date().toISOString(), entries: S.entries, events: S.events, docs: S.docs };
-  if (withFiles) { data.files = []; for (const f of await dbAll('files')) data.files.push({ id: f.id, name: f.name, mime: f.mime, data: await blobToB64(f.blob) }); }
+  if (withFiles) { data.files = []; for (const f of await dbAll('files')) if (f.blob && !f.thumbOnly) data.files.push({ id: f.id, name: f.name, mime: f.mime, data: await blobToB64(f.blob) }); }
   return data;
 }
 async function shareOrDownload(blob, name) {
@@ -875,101 +904,119 @@ async function importBackup(file) {
   } catch (e) { console.error(e); toast('Não consegui ler o backup.'); }
 }
 
-/* ---------- Google Drive ---------- */
-const DRIVE = 'https://www.googleapis.com/drive/v3';
-const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
-let gToken = null, gExp = 0, tokenClient = null;
-function markDirty() { setting('dirty', '1'); }
-function loadGIS() {
-  if (window.google?.accounts?.oauth2) return Promise.resolve();
-  return new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client'; s.onload = res; s.onerror = () => rej(new Error('Sem internet para falar com o Google.')); document.head.appendChild(s); });
+/* ---------- Google Drive (pelo porteiro Apps Script) ---------- */
+let syncing = false, syncTimer = null;
+function markDirty() { setting('dirty', '1'); scheduleSync(3000); }
+const driveReady = () => !!(setting('scriptUrl') && setting('scriptKey'));
+function scheduleSync(ms = 3000) { clearTimeout(syncTimer); syncTimer = setTimeout(() => syncNow(true), ms); }
+async function scriptCall(action, payload = {}) {
+  const r = await fetch(setting('scriptUrl'), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: setting('scriptKey'), owner: CFG.owner, action, ...payload }) });
+  const j = await r.json();
+  if (!j.ok) throw new Error(j.error || 'erro no Drive');
+  return j;
 }
-async function getToken() {
-  if (gToken && Date.now() < gExp - 60000) return gToken;
-  await loadGIS();
-  return new Promise((res, rej) => {
-    tokenClient = google.accounts.oauth2.initTokenClient({
-      client_id: setting('driveClient'), scope: 'https://www.googleapis.com/auth/drive.file',
-      callback: r => { if (r.error) return rej(new Error(r.error)); gToken = r.access_token; gExp = Date.now() + r.expires_in * 1000; res(gToken); },
-      error_callback: e => rej(new Error(e.message || 'Login cancelado')),
-    });
-    tokenClient.requestAccessToken({ prompt: setting('driveConsented') ? '' : 'consent' });
-  });
+function pendingUploads() {
+  let n = 0;
+  for (const it of [...S.entries, ...S.docs]) for (const a of it.attachments || []) if (!a.driveId) n++;
+  return n;
 }
-async function gfetch(url, opts = {}) {
-  const t = await getToken();
-  const r = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), Authorization: 'Bearer ' + t } });
-  if (!r.ok && r.status !== 404) throw new Error(`Drive respondeu ${r.status}`);
-  return r;
+function driveCard(days) {
+  if (!driveReady()) return `<button class="card alert soft" data-action="go-config"><b>☁ Ligue o Google Drive</b><span>Para os comprovantes subirem sozinhos e não depender do celular</span></button>`;
+  const pend = pendingUploads();
+  if (pend) return `<button class="card alert soft" data-action="drive-sync"><b>⏳ ${pend} arquivo${pend > 1 ? 's' : ''} esperando para subir ao Drive</b><span>${navigator.onLine ? 'Enviando… toque para tentar agora' : 'Sobe sozinho quando voltar a internet'}</span></button>`;
+  if (days !== null && days >= 7) return `<button class="card alert" data-action="drive-sync"><b>Sem falar com o Drive há ${days} dias</b><span>Toque para enviar</span></button>`;
+  return `<div class="card cloud-ok"><b>☁ Tudo salvo no Google Drive</b></div>`;
 }
-async function ensureFolder() {
-  const name = `Comprovantes - ${CFG.owner}`;
-  let id = setting('driveFolder');
-  if (id) { const r = await gfetch(`${DRIVE}/files/${id}?fields=id,trashed`); if (r.ok) { const j = await r.json(); if (!j.trashed) return id; } }
-  const q = encodeURIComponent(`name='${name.replace(/'/g, "\\'")}' and mimeType='application/vnd.google-apps.folder' and trashed=false`);
-  const j = await (await gfetch(`${DRIVE}/files?q=${q}&fields=files(id)`)).json();
-  if (j.files?.length) id = j.files[0].id;
-  else id = (await (await gfetch(`${DRIVE}/files?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder' }) })).json()).id;
-  setting('driveFolder', id); return id;
+const SLOT_NAME = { comprovante: 'comprovante', nota: 'nota', pagamento: 'pagamento', doc: 'arquivo' };
+function drivePlace(att, owner) {
+  const ext = (att.name.match(/\.[a-z0-9]{2,5}$/i)?.[0] || (att.mime === 'application/pdf' ? '.pdf' : '.jpg')).toLowerCase();
+  const tag = ` [${att.id.slice(0, 8)}]`;
+  const clean = t => String(t || '').replace(/[\\/:*?"<>|]/g, '-').trim().slice(0, 60);
+  if (owner.type) {
+    const [y, m] = owner.date.split('-');
+    const label = owner.type === 'in' ? origemDe(owner.origin)?.label : categoriaDe(owner.category)?.label;
+    const name = `${owner.date} - ${owner.type === 'in' ? 'Entrada' : 'Saída'} - ${clean(owner.motivo || label)} - ${money(owner.amount).replace(/\s/g, ' ')} - ${SLOT_NAME[att.slot] || 'arquivo'}${tag}${ext}`;
+    return { path: [y, `${m} - ${MESES[+m - 1]}`], name };
+  }
+  const cat = DOC_CATS.find(c => c.k === owner.category)?.label || 'Outros';
+  return { path: ['Documentos', clean(cat)], name: `${clean(owner.name)}${owner.date ? ' - ' + owner.date : ''}${tag}${ext}` };
 }
-async function uploadMultipart(meta, blob) {
-  const b = 'cofre' + Date.now();
-  const body = new Blob([`--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${b}\r\nContent-Type: ${blob.type || 'application/octet-stream'}\r\n\r\n`, blob, `\r\n--${b}--`]);
-  return (await (await gfetch(`${UPLOAD}/files?uploadType=multipart&fields=id`, { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${b}` }, body })).json()).id;
-}
-async function findInFolder(folder, name) {
-  const q = encodeURIComponent(`'${folder}' in parents and name='${name}' and trashed=false`);
-  const j = await (await gfetch(`${DRIVE}/files?q=${q}&fields=files(id)`)).json();
-  return j.files?.[0]?.id || null;
-}
-async function driveSync() {
-  if (!setting('driveClient')) return toast('Configure o Drive primeiro.');
-  toast('Sincronizando com o Drive…', 10000);
+async function makeThumb(blob) {
   try {
-    const folder = await ensureFolder();
-    setting('driveConsented', '1');
-    let up = 0;
-    for (const f of await dbAll('files')) {
-      if (f.driveId) continue;
-      f.driveId = await uploadMultipart({ name: `${f.id}__${f.name}`, parents: [folder] }, f.blob);
-      await dbPut('files', f); up++;
-    }
+    const bmp = await createImageBitmap(blob); const sc = Math.min(1, 320 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc);
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height);
+    return await new Promise(r => c.toBlob(r, 'image/jpeg', 0.6));
+  } catch { return null; }
+}
+function enrichedData() {
+  const entries = S.entries.map(e => ({ ...e, label: e.type === 'in' ? origemDe(e.origin)?.label : categoriaDe(e.category)?.label, natureza: NATUREZAS[natDe(e)].label }));
+  return { app: 'cofre-comprovantes', owner: CFG.owner, version: 2, exportedAt: new Date().toISOString(), entries, events: S.events, docs: S.docs };
+}
+async function syncNow(silent = true) {
+  if (!driveReady()) { if (!silent) toast('Configure o Drive em Mais › Configurações.'); return; }
+  if (!navigator.onLine) { if (!silent) toast('Sem internet. Sobe sozinho quando voltar.'); return; }
+  if (syncing) return; syncing = true;
+  let up = 0, failed = 0;
+  try {
+    if (!silent) toast('Enviando para o Drive…', 15000);
     const dels = JSON.parse(setting('driveDeletes') || '[]');
-    for (const id of dels) await gfetch(`${DRIVE}/files/${id}`, { method: 'DELETE' });
-    setting('driveDeletes', null);
-    const data = new Blob([JSON.stringify(await buildData(false))], { type: 'application/json' });
-    let dataId = setting('driveData');
-    if (dataId) { const r = await gfetch(`${UPLOAD}/files/${dataId}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: data }); if (r.status === 404) dataId = null; }
-    if (!dataId) { dataId = await findInFolder(folder, 'dados.json'); if (dataId) await gfetch(`${UPLOAD}/files/${dataId}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: data }); else dataId = await uploadMultipart({ name: 'dados.json', parents: [folder] }, data); }
-    setting('driveData', dataId); setting('lastSync', String(Date.now())); setting('dirty', null);
-    toast(`Drive sincronizado ✓ (${up} arquivo${up === 1 ? '' : 's'} novo${up === 1 ? '' : 's'})`);
-    rerender();
-  } catch (e) { console.error(e); toast('Falha ao sincronizar: ' + e.message, 5000); }
+    for (const id of [...dels]) { await scriptCall('delete', { driveId: id }); dels.splice(dels.indexOf(id), 1); setting('driveDeletes', dels.length ? JSON.stringify(dels) : null); }
+    const delLocal = setting('deleteLocal') !== '0';
+    for (const store of ['entries', 'docs']) {
+      for (const it of (store === 'entries' ? S.entries : S.docs)) {
+        let changed = false;
+        for (const a of it.attachments || []) {
+          if (a.driveId) continue;
+          const f = await dbGet('files', a.id); if (!f?.blob) continue;
+          try {
+            const place = drivePlace(a, it);
+            const r = await scriptCall('upload', { fileId: a.id, name: place.name, path: place.path, mime: f.mime, data: await blobToB64(f.blob) });
+            a.driveId = r.driveId; f.driveId = r.driveId; changed = true; up++;
+            if (delLocal) {
+              const thumb = f.mime.startsWith('image/') ? await makeThumb(f.blob) : null;
+              f.blob = thumb; f.thumbOnly = true; f.size = thumb?.size || 0;
+              const old = urlCache.get(a.id); if (old) { URL.revokeObjectURL(old); urlCache.delete(a.id); }
+            }
+            await dbPut('files', f);
+          } catch (e) { failed++; console.warn('upload', e); }
+        }
+        if (changed) { it.updatedAt = Date.now(); await dbPut(store, it); }
+      }
+    }
+    if (up || setting('dirty')) { await scriptCall('saveData', { data: JSON.stringify(enrichedData()) }); setting('dirty', null); }
+    setting('lastSync', String(Date.now()));
+    if (!silent || up) toast(failed ? `Subiram ${up}, ${failed} vão tentar de novo.` : up ? `☁ ${up} arquivo${up > 1 ? 's' : ''} salvo${up > 1 ? 's' : ''} no Drive` : '☁ Tudo salvo no Drive');
+  } catch (e) {
+    console.warn(e); if (!silent) toast('Não consegui falar com o Drive: ' + e.message, 5000);
+  } finally {
+    syncing = false;
+    await loadAll();
+    if (!$('#sheet').classList.contains('open')) rerender();
+  }
+}
+async function driveTest() {
+  toast('Testando…', 8000);
+  try {
+    const r = await scriptCall('ping');
+    const q = r.quota ? ` · usando ${fmtBytes(r.quota.used)} de ${fmtBytes(r.quota.limit)}` : '';
+    const el = $('#drive-info'); if (el) el.textContent = `Conectado à conta ${r.email}${q}`;
+    toast('Conectado ✓');
+  } catch (e) { toast('Falhou: ' + e.message, 5000); }
 }
 async function driveRestore() {
-  if (!confirm('Buscar os dados salvos no Drive e juntar com os deste celular?')) return;
+  if (!driveReady()) return toast('Configure o Drive primeiro.');
+  if (!confirm('Buscar os lançamentos salvos no Drive e juntar com os deste celular? As fotos ficam no Drive e abrem quando você tocar nelas.')) return;
   toast('Buscando no Drive…', 10000);
   try {
-    const folder = await ensureFolder();
-    const dataId = await findInFolder(folder, 'dados.json');
-    if (!dataId) return toast('Nenhum dado encontrado no Drive ainda.');
-    const data = await (await gfetch(`${DRIVE}/files/${dataId}?alt=media`)).json();
-    const names = new Map(); let pageToken = '';
-    do {
-      const q = encodeURIComponent(`'${folder}' in parents and trashed=false`);
-      const j = await (await gfetch(`${DRIVE}/files?q=${q}&fields=nextPageToken,files(id,name,mimeType)&pageSize=1000${pageToken ? '&pageToken=' + pageToken : ''}`)).json();
-      for (const f of j.files || []) names.set(f.name.split('__')[0], f);
-      pageToken = j.nextPageToken || '';
-    } while (pageToken);
-    const n = await mergeData(data, async a => {
-      const df = names.get(a.id); if (!df) return null;
-      const blob = await (await gfetch(`${DRIVE}/files/${df.id}?alt=media`)).blob();
-      return { id: a.id, name: a.name, mime: a.mime, size: blob.size, blob, driveId: df.id };
-    });
-    setting('driveData', dataId); setting('driveConsented', '1');
-    await loadAll(); rerender(); toast(`Restaurado do Drive: ${n} registro(s).`);
-  } catch (e) { console.error(e); toast('Falha ao restaurar: ' + e.message, 5000); }
+    const r = await scriptCall('getData');
+    if (!r.data) return toast('Nada encontrado no Drive ainda.');
+    const n = await mergeData(JSON.parse(r.data), async () => null);
+    await loadAll(); rerender(); toast(`Restaurado: ${n} registro(s).`);
+  } catch (e) { toast('Falhou: ' + e.message, 5000); }
 }
+window.addEventListener('online', () => scheduleSync(1500));
+setInterval(() => { if (pendingUploads() || setting('dirty')) syncNow(true); }, 60000);
 
 /* ---------- Senha ---------- */
 async function hashPin(pin) {
@@ -1068,7 +1115,8 @@ document.addEventListener('click', async ev => {
     case 'print-full': printFull(); break;
     case 'print-pack': printPack(periodEntries(), 'Pacote para o contador', S.repMode === 'mes' ? (MESES[+S.month.slice(5) - 1] + ' ' + S.month.slice(0, 4)) : 'Ano ' + S.repYear); break;
     case 'export-backup': exportBackup(); break;
-    case 'drive-sync': driveSync(); break;
+    case 'drive-sync': syncNow(false); break;
+    case 'drive-test': driveTest(); break;
     case 'drive-restore': driveRestore(); break;
     case 'set-pin': showLock('set'); break;
     case 'remove-pin': if (confirm('Remover a senha do app?')) { setting('pinHash', null); rerender(); } break;
@@ -1081,14 +1129,17 @@ document.addEventListener('input', ev => {
   const el = ev.target, k = el.dataset.input; if (!k) return;
   if (k === 'f') { F[el.dataset.k] = el.value; }
   if (k === 'search') { S.q = el.value; clearTimeout(S._qt); S._qt = setTimeout(() => { const pos = el.selectionStart; rerender(); const s = $('.search'); if (s) { s.focus(); s.setSelectionRange(pos, pos); } }, 250); }
-  if (k === 'drive-client') { setting('driveClient', el.value.trim() || null); }
+  if (k === 'script-url') { setting('scriptUrl', el.value.trim() || null); }
+  if (k === 'script-key') { setting('scriptKey', el.value.trim() || null); }
+  if (k === 'script-url' || k === 'script-key') $$('[data-action^=drive-]').forEach(x => x.disabled = !driveReady());
 });
 document.addEventListener('change', async ev => {
   const el = ev.target, k = el.dataset.input; if (!k) return;
   if (k === 'f' && el.dataset.k === 'eventId' && el.value === '__new') { el.value = F.eventId || ''; openEventForm(null); return; }
   if (k === 'f' && F) { F[el.dataset.k] = el.value; if (F.kind === 'entry' && ['eventId', 'amount', 'date'].includes(el.dataset.k)) { const w = $('#warns'); if (w) w.innerHTML = entryWarnings().map(([t, m]) => `<p class="hint ${t}">${esc(m)}</p>`).join(''); } }
   if (k === 'f-check') { F[el.dataset.k] = el.checked; if (F.kind === 'doc') drawDoc(); }
-  if (k === 'drive-client') rerender();
+  if (k === 'script-url' || k === 'script-key') { $$('[data-action^=drive-]').forEach(b => b.disabled = !driveReady()); if (driveReady()) scheduleSync(800); }
+  if (k === 'delete-local') { setting('deleteLocal', el.checked ? '1' : '0'); if (el.checked) scheduleSync(500); }
   if (k === 'attach') {
     for (const file of el.files) {
       if (file.size > 15 * 1048576) { toast('Arquivo muito grande (máx. 15 MB).'); continue; }
@@ -1117,7 +1168,18 @@ async function storageInfo() {
 }
 new MutationObserver(() => storageInfo()).observe(document.getElementById('view'), { childList: true });
 
+function applySetupLink() {
+  const m = location.hash.match(/^#setup=([A-Za-z0-9_\-]+)/);
+  if (!m) return false;
+  try {
+    const cfg = JSON.parse(decodeURIComponent(escape(atob(m[1].replace(/-/g, '+').replace(/_/g, '/')))));
+    if (cfg.u && cfg.k) { setting('scriptUrl', cfg.u); setting('scriptKey', cfg.k); }
+  } catch (e) { console.warn('setup', e); }
+  history.replaceState(null, '', location.pathname + '#inicio');
+  return true;
+}
 (async function init() {
+  const fromSetup = applySetupLink();
   DB = await openDB();
   await loadAll();
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
@@ -1125,4 +1187,6 @@ new MutationObserver(() => storageInfo()).observe(document.getElementById('view'
   route();
   if (setting('pinHash')) showLock('unlock');
   checkShareInbox();
+  if (fromSetup && driveReady()) setTimeout(() => toast('☁ Google Drive conectado! Tudo vai subir sozinho.', 5000), 800);
+  scheduleSync(2500);
 })();

@@ -25,6 +25,7 @@ a{color:var(--primary)}
 .stat.in b,.in{color:var(--in)}.stat.out b,.out{color:var(--out)}
 .alert{border-color:var(--out);cursor:pointer}.alert b{display:block}.alert span{font-size:.82rem;color:var(--muted)}
 .alert.soft{border-color:var(--line)}
+.cloud-ok{border-color:var(--in);color:var(--in);text-align:center;padding:10px}
 .note p{margin:6px 0 0;color:var(--muted);font-size:.9rem}
 
 .nat-list{list-style:none;margin:0;padding:0}
