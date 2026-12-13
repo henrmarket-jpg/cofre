@@ -52,6 +52,7 @@ const CATEGORIAS = [
   { k: 'pets',      label: 'Pets' },
   { k: 'assinaturas', label: 'Assinaturas' },
   { k: 'evento',    label: 'Evento / churrasco' },
+  { k: 'dizimo',    label: 'Dízimo / ofertas', noNota: true },
   { k: 'reforco',   label: 'Gasto do reforço' },
   { k: 'impostos',  label: 'INSS / impostos', noNota: true },
   { k: 'fatura',    label: 'Fatura do cartão', nat: 'naoRenda', noNota: true, noGasto: true, noSoma: true },
@@ -232,11 +233,13 @@ function resumo(list) {
   const r = { in: 0, out: 0, trib: 0, isento: 0, reembolso: 0, naoRenda: 0, revisar: 0, nRevisar: 0 };
   for (const e of list) {
     if (e.type === 'in') { r.in += e.amount; const n = natDe(e); r[n] = (r[n] || 0) + e.amount; if (n === 'revisar') r.nRevisar++; }
-    else if (!categoriaDe(e.category)?.noSoma) r.out += e.amount;
+    else if (!categoriaDe(e.category)?.noSoma && !ehParcelado(e)) r.out += e.amount;
   }
   return r;
 }
+const ehParcelado = e => e.type === 'out' && e.payMethod === 'credito' && (e.parcelas || 1) > 1 && !e.parentId;
 function faltando(e) {
+  if (e.parentId) return [];
   const slots = (e.attachments || []).map(a => a.slot);
   if (e.type === 'in') return slots.includes('comprovante') ? [] : ['comprovante'];
   const f = [], cat = categoriaDe(e.category);
@@ -292,6 +295,9 @@ function renderHome() {
   ${r.nRevisar ? `<div class="card alert soft"><b>${r.nRevisar} entrada${r.nRevisar > 1 ? 's' : ''} para revisar com contador neste mês</b></div>` : ''}
   ${venc ? `<button class="card alert soft" data-action="review-discard"><b>${venc} item${venc > 1 ? 's' : ''} já pode${venc > 1 ? 'm' : ''} ser descartado${venc > 1 ? 's' : ''}</b><span>Revisar com calma</span></button>` : ''}
   ${(() => { const fp = S.entries.filter(e => e.payMethod === 'folha' && e.folhaStatus !== 'descontado'); return fp.length ? `<div class="card alert soft"><b>Convênio a descontar: ${money(fp.reduce((s, e) => s + e.amount, 0))}</b><span>${fp.length} compra${fp.length > 1 ? 's' : ''}. Marque no lançamento do próximo salário.</span></div>` : ''; })()}
+  ${(() => { const ab = S.entries.filter(e => e.payMethod === 'credito' && e.cardStatus === 'aberta'), ate = addMes(today(), 1).slice(0, 7);
+    const agora = ab.filter(e => e.date.slice(0, 7) < ate), fut = ab.filter(e => e.date.slice(0, 7) >= ate);
+    return ab.length ? `<div class="card alert soft"><b>Fatura em aberto: ${money(agora.reduce((s, e) => s + e.amount, 0))}</b><span>${fut.length ? `Mais ${money(fut.reduce((s, e) => s + e.amount, 0))} em ${fut.length} parcela${fut.length > 1 ? 's' : ''} nos próximos meses. ` : ''}Marque ao lançar o pagamento da fatura.</span></div>` : ''; })()}
   ${driveCard(days)}
   ${!S.entries.length ? emptyState('Nenhum lançamento ainda. Toque no + para começar.') : ''}
   `;
@@ -303,7 +309,7 @@ function entryRow(e) {
   const nat = natDe(e), f = faltando(e).length, n = (e.attachments || []).length + (e.nfce ? 1 : 0);
   return `<button class="row" data-action="edit-entry" data-id="${e.id}">
     <span class="dir ${e.type}">${e.type === 'in' ? '▲' : '▼'}</span>
-    <span class="row-main"><b>${esc(tituloDe(e))}</b><small>${fmtDate(e.date)} · <span class="badge nat-${nat}">${NATUREZAS[nat].short}</span>${e.payMethod === 'folha' ? (e.folhaStatus === 'descontado' ? ' · <span class="badge">descontado</span>' : ' · <span class="badge nat-revisar">a descontar</span>') : e.payMethod ? ' · ' + esc(pagDe(e.payMethod)?.label || '') : ''}${e.eventId ? ' · ' + esc(S.events.find(v => v.id === e.eventId)?.name || '') : ''}</small></span>
+    <span class="row-main"><b>${esc(tituloDe(e))}</b><small>${fmtDate(e.date)} · <span class="badge nat-${nat}">${NATUREZAS[nat].short}</span>${e.payMethod === 'credito' ? (ehParcelado(e) ? ` · <span class="badge">${e.parcelas}x</span>` : e.cardStatus === 'paga' ? ' · <span class="badge">fatura paga</span>' : ' · <span class="badge nat-revisar">na fatura</span>') : e.payMethod === 'folha' ? (e.folhaStatus === 'descontado' ? ' · <span class="badge">descontado</span>' : ' · <span class="badge nat-revisar">a descontar</span>') : e.payMethod ? ' · ' + esc(pagDe(e.payMethod)?.label || '') : ''}${e.eventId ? ' · ' + esc(S.events.find(v => v.id === e.eventId)?.name || '') : ''}</small></span>
     <span class="row-end"><b class="${e.type}">${e.type === 'in' ? '+' : '−'}${money(e.amount)}</b><small class="${f ? 'miss' : 'ok'}">${f ? 'falta comprovante' : '📎 ' + n}</small></span>
   </button>`;
 }
@@ -601,7 +607,7 @@ function donut(parts, total) {
   return `<svg viewBox="0 0 180 180" class="donut" role="img" aria-label="Gastos por categoria">${out}<text x="90" y="86" text-anchor="middle" class="donut-l">total</text><text x="90" y="106" text-anchor="middle" class="donut-v">${money(total)}</text></svg>`;
 }
 function renderGastos() {
-  const mes = S.entries.filter(e => e.type === 'out' && monthKey(e.date) === S.month && !categoriaDe(e.category)?.noGasto);
+  const mes = S.entries.filter(e => e.type === 'out' && monthKey(e.date) === S.month && !categoriaDe(e.category)?.noGasto && !ehParcelado(e));
   const list = S.gDay ? mes.filter(e => e.date === S.gDay) : mes;
   const byCat = {};
   for (const e of list) byCat[e.category] = (byCat[e.category] || 0) + e.amount;
@@ -644,7 +650,7 @@ function closeSheet() { $('#sheet').classList.remove('open'); document.body.clas
 let F = null; // estado do formulário aberto
 
 function newEntryState(over = {}) {
-  return { id: null, type: 'in', amount: '', date: today(), origin: '', category: '', motivo: '', paraQue: '', eventId: '', nfce: null, payMethod: '', attachments: [], pending: [], removed: [], folhaSel: null, novos: [], ...over };
+  return { id: null, type: 'in', amount: '', date: today(), origin: '', category: '', motivo: '', paraQue: '', eventId: '', nfce: null, payMethod: '', attachments: [], pending: [], removed: [], folhaSel: null, novos: [], parcelas: '1', jaPagas: '0', fatSel: null, ...over };
 }
 function openEntry(id, preset = {}) {
   if (id) {
@@ -652,7 +658,9 @@ function openEntry(id, preset = {}) {
     F = { ...newEntryState(), ...structuredClone(e), amount: (e.amount / 100).toFixed(2).replace('.', ','), pending: [], removed: [] };
   } else F = newEntryState(preset);
   F.kind = 'entry';
-  initFolha();
+  if (F.parcelas == null) F.parcelas = '1';
+  F.parcelas = String(F.parcelas || 1); F.jaPagas = String(id ? (F.parcelasPagas ?? 0) : (F.jaPagas ?? 0));
+  initFolha(); initFatura();
   drawEntry();
 }
 function slotFiles(slot) {
@@ -712,6 +720,11 @@ function drawEntry() {
     <div class="chips wrap">${opts.map(o => `<button class="chip ${sel === o.k ? 'on' : ''}" data-action="f-pick" data-k="${o.k}">${esc(o.label)}</button>`).join('')}</div>
   </div>
   ${!isIn ? `<div class="field"><span>Como pagou?</span><div class="chips wrap">${PAGAMENTOS.map(p => `<button class="chip ${F.payMethod === p.k ? 'on' : ''}" data-action="f-pay" data-k="${p.k}">${esc(p.label)}</button>`).join('')}</div></div>
+    ${F.payMethod === 'credito' && !F.parentId ? `<div class="grid2"><label class="field"><span>Parcelado em</span><select data-input="f" data-k="parcelas">${Array.from({ length: 24 }, (_, i) => `<option value="${i + 1}" ${+F.parcelas === i + 1 ? 'selected' : ''}>${i ? (i + 1) + 'x' : 'À vista (1x)'}</option>`).join('')}</select></label>
+      ${+F.parcelas > 1 ? `<label class="field"><span>Já pagas</span><select data-input="f" data-k="jaPagas">${Array.from({ length: +F.parcelas }, (_, i) => `<option value="${i}" ${+F.jaPagas === i ? 'selected' : ''}>${i}</option>`).join('')}</select></label>` : ''}</div>
+      <p class="hint info">${+F.parcelas > 1 ? 'Lance o valor TOTAL da compra. O app cria as parcelas que faltam, uma por mês, como “na fatura”. Parcelas já pagas não mexem no saldo.' : 'Fica como “na fatura”. Quando lançar o pagamento da fatura, marque esta compra.'}</p>` : ''}
+    ${F.parentId ? `<p class="hint info">Esta é a parcela ${F.parcelaN}/${F.parcelaDe} de uma compra parcelada.</p>` : ''}
+    ${F.category === 'fatura' ? faturaBlock() : ''}
     ${F.payMethod === 'folha' ? `<p class="hint info">${F.folhaStatus === 'descontado' ? `Já descontado no salário de ${fmtDate(F.paidDate)}. O holerite desse salário é o comprovante.` : 'Fica como “a descontar”. Quando lançar o salário, marque esta compra e ela muda para “descontado” sozinha.'}</p>` : ''}` : ''}
   ${isIn && F.origin === 'salario' ? folhaBlock() : ''}
   <div id="warns">${entryWarnings().map(([t, m]) => `<p class="hint ${t}">${esc(m)}</p>`).join('')}</div>
@@ -732,6 +745,50 @@ function drawEntry() {
   `);
 }
 
+function faturaCandidates() {
+  return S.entries.filter(x => x.type === 'out' && x.payMethod === 'credito' && !ehParcelado(x) && (x.cardStatus !== 'paga' || (F.id && x.faturaId === F.id)))
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+function initFatura() {
+  if (!F || F.type !== 'out' || F.category !== 'fatura' || F.fatSel) return;
+  const fim = F.date || today();
+  F.fatSel = new Set(F.id ? S.entries.filter(x => x.faturaId === F.id).map(x => x.id) : faturaCandidates().filter(x => x.date.slice(0, 7) <= fim.slice(0, 7)).map(x => x.id));
+}
+function faturaSumHTML() {
+  const sel = S.entries.filter(x => F.fatSel?.has(x.id)).reduce((s, x) => s + x.amount, 0);
+  const v = parseMoney(F.amount) || 0, dif = v - sel;
+  return `<div class="folha-sum"><span>Compras marcadas: <b>${money(sel)}</b></span>${v ? `<span>${dif === 0 ? 'Bate certinho com a fatura ✓' : dif > 0 ? `Fatura veio ${money(dif)} a mais (juros, anuidade ou compra não lançada)` : `Fatura veio ${money(-dif)} a menos (estorno ou compra que fica para a próxima)`}</span>` : ''}</div>`;
+}
+function faturaBlock() {
+  const c = faturaCandidates();
+  return `<div class="slot folha"><div class="slot-head"><b>Compras desta fatura</b></div>
+    <p class="muted small">Marque o que está nesta fatura. Elas passam para “fatura paga”.</p>
+    ${c.length ? c.map(x => `<label class="check-row row"><input type="checkbox" data-input="fat-pick" data-id="${x.id}" ${F.fatSel?.has(x.id) ? 'checked' : ''}><span class="row-main"><b>${esc(tituloDe(x))}</b><small>${fmtDate(x.date)} · ${esc(categoriaDe(x.category)?.label || '')}</small></span><b>${money(x.amount)}</b></label>`).join('') : '<p class="muted small">Nenhuma compra no crédito em aberto.</p>'}
+    <div id="fat-sum">${faturaSumHTML()}</div></div>`;
+}
+const addMes = (ds, n) => { const [y, m, d] = ds.split('-').map(Number); const dt = new Date(y, m - 1 + n, 1); const last = new Date(dt.getFullYear(), dt.getMonth() + 1, 0).getDate(); return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(Math.min(d, last))}`; };
+async function applyCredito(rec) {
+  // parcelas
+  const filhos = S.entries.filter(x => x.parentId === rec.id);
+  const pagas = filhos.filter(x => x.cardStatus === 'paga');
+  for (const x of filhos.filter(x => x.cardStatus !== 'paga')) await dbDel('entries', x.id);
+  if (ehParcelado(rec)) {
+    const n = rec.parcelas, base = Math.floor(rec.amount / n);
+    for (let i = rec.parcelasPagas + 1; i <= n; i++) {
+      if (pagas.some(x => x.parcelaN === i)) continue;
+      const val = i === n ? rec.amount - base * (n - 1) : base;
+      await dbPut('entries', { id: uid(), type: 'out', amount: val, date: addMes(rec.date, i - 1), origin: null, category: rec.category, motivo: `${tituloDe(rec)} (parcela ${i}/${n})`, paraQue: '', eventId: rec.eventId, nfce: null,
+        payMethod: 'credito', cardStatus: 'aberta', faturaId: null, parentId: rec.id, parcelaN: i, parcelaDe: n, attachments: [], discardAfter: descarteDe(rec.date), createdAt: Date.now(), updatedAt: Date.now() });
+    }
+  }
+  // fatura
+  const isFat = rec.type === 'out' && rec.category === 'fatura';
+  for (const x of S.entries.filter(x => x.type === 'out' && x.payMethod === 'credito')) {
+    const want = isFat && F.fatSel?.has(x.id);
+    if (want && x.faturaId !== rec.id) { x.faturaId = rec.id; x.cardStatus = 'paga'; x.updatedAt = Date.now(); await dbPut('entries', x); }
+    else if (!want && x.faturaId === rec.id) { x.faturaId = null; x.cardStatus = 'aberta'; x.updatedAt = Date.now(); await dbPut('entries', x); }
+  }
+}
 function folhaCandidates() {
   return S.entries.filter(x => x.type === 'out' && x.payMethod === 'folha' && (x.folhaStatus !== 'descontado' || (F.id && x.paidBy === F.id)))
     .sort((a, b) => a.date.localeCompare(b.date));
@@ -793,17 +850,25 @@ async function saveEntry() {
     payMethod: F.type === 'out' ? (F.payMethod || null) : null,
     discardAfter: descarteDe(F.date), createdAt: old?.createdAt || Date.now(), updatedAt: Date.now(),
   };
+  if (rec.payMethod === 'credito') {
+    rec.cardStatus = old?.payMethod === 'credito' ? (old.cardStatus || 'aberta') : 'aberta'; rec.faturaId = old?.payMethod === 'credito' ? old.faturaId || null : null;
+    if (old?.parentId) Object.assign(rec, { parentId: old.parentId, parcelaN: old.parcelaN, parcelaDe: old.parcelaDe });
+    else { rec.parcelas = Math.min(24, Math.max(1, +F.parcelas || 1)); rec.parcelasPagas = rec.parcelas > 1 ? Math.min(rec.parcelas - 1, Math.max(0, +F.jaPagas || 0)) : 0; if (rec.parcelas > 1) rec.cardStatus = 'parcelado'; }
+  }
   if (rec.payMethod === 'folha') { rec.folhaStatus = old?.payMethod === 'folha' ? (old.folhaStatus || 'pendente') : 'pendente'; rec.paidBy = old?.payMethod === 'folha' ? old.paidBy || null : null; rec.paidDate = old?.payMethod === 'folha' ? old.paidDate || null : null; }
   await dbPut('entries', rec);
   await applyFolhaLinks(rec);
+  await loadAll(); await applyCredito(rec);
   await loadAll(); markDirty(); closeSheet(); rerender();
   toast(faltando(rec).length ? 'Salvo. Ainda falta comprovante.' : 'Salvo com comprovante ✓');
 }
 async function deleteEntry() {
-  if (!confirm('Excluir este lançamento e os comprovantes dele? Não dá para desfazer.')) return;
   const e = S.entries.find(x => x.id === F.id);
+  if (!confirm(ehParcelado(e) ? 'Excluir esta compra, os comprovantes e TODAS as parcelas dela? Não dá para desfazer.' : 'Excluir este lançamento e os comprovantes dele? Não dá para desfazer.')) return;
   for (const a of e.attachments || []) await deleteFile(a.id);
   for (const x of S.entries.filter(x => x.paidBy === e.id)) { x.paidBy = null; x.paidDate = null; x.folhaStatus = 'pendente'; x.updatedAt = Date.now(); await dbPut('entries', x); }
+  for (const x of S.entries.filter(x => x.faturaId === e.id)) { x.faturaId = null; x.cardStatus = 'aberta'; x.updatedAt = Date.now(); await dbPut('entries', x); }
+  for (const x of S.entries.filter(x => x.parentId === e.id)) await dbDel('entries', x.id);
   await dbDel('entries', e.id); await loadAll(); markDirty(); closeSheet(); rerender(); toast('Excluído.');
 }
 
@@ -945,6 +1010,7 @@ async function doDiscard() {
 function payText(e) {
   if (!e.payMethod) return '';
   const base = pagDe(e.payMethod)?.label || '';
+  if (e.payMethod === 'credito') return ehParcelado(e) ? `${base} ${e.parcelas}x` : e.parentId ? `${base} (parcela ${e.parcelaN}/${e.parcelaDe}, ${e.cardStatus === 'paga' ? 'paga' : 'na fatura'})` : `${base} (${e.cardStatus === 'paga' ? 'fatura paga' : 'na fatura'})`;
   return e.payMethod === 'folha' ? `${base} (${e.folhaStatus === 'descontado' ? 'descontado em ' + fmtDate(e.paidDate) : 'a descontar'})` : base;
 }
 function exportCSV() {
@@ -1149,6 +1215,12 @@ function cleanRec(store, r) {
     if (r.eventId && !okId(r.eventId)) r.eventId = null;
     if (!okDate(r.discardAfter)) r.discardAfter = descarteDe(r.date);
     r.payMethod = pagDe(r.payMethod) ? r.payMethod : null;
+    if (r.payMethod === 'credito') {
+      r.cardStatus = ['aberta', 'paga', 'parcelado'].includes(r.cardStatus) ? r.cardStatus : 'aberta';
+      r.faturaId = okId(r.faturaId) ? r.faturaId : null; r.parentId = okId(r.parentId) ? r.parentId : undefined;
+      r.parcelas = Math.min(24, Math.max(1, parseInt(r.parcelas) || 1)); r.parcelasPagas = Math.min(r.parcelas - 1, Math.max(0, parseInt(r.parcelasPagas) || 0));
+      r.parcelaN = parseInt(r.parcelaN) || undefined; r.parcelaDe = parseInt(r.parcelaDe) || undefined;
+    } else { delete r.cardStatus; delete r.faturaId; delete r.parentId; delete r.parcelas; delete r.parcelasPagas; delete r.parcelaN; delete r.parcelaDe; }
     r.folhaStatus = r.payMethod === 'folha' ? (r.folhaStatus === 'descontado' ? 'descontado' : 'pendente') : undefined;
     r.paidBy = r.payMethod === 'folha' && okId(r.paidBy) ? r.paidBy : null;
     r.paidDate = r.payMethod === 'folha' && okDate(r.paidDate) ? r.paidDate : null;
@@ -1434,7 +1506,7 @@ document.addEventListener('click', async ev => {
       const remap = x => { if (d.t === 'in') x.slot = 'comprovante'; else if (x.slot === 'comprovante') x.slot = 'pagamento'; };
       F.pending.forEach(remap); F.attachments.forEach(remap); drawEntry(); break;
     }
-    case 'f-pick': if (F.type === 'in') { F.origin = d.k; initFolha(); } else F.category = d.k; drawEntry(); break;
+    case 'f-pick': if (F.type === 'in') { F.origin = d.k; initFolha(); } else { F.category = d.k; initFatura(); } drawEntry(); break;
     case 'f-pay': F.payMethod = F.payMethod === d.k ? '' : d.k; drawEntry(); break;
     case 'folha-add': { const v = parseMoney($('#folha-valor').value); if (!v || v <= 0) { toast('Informe o valor do desconto.'); break; } F.novos.push({ tipo: $('#folha-tipo').value, amount: v }); drawEntry(); break; }
     case 'folha-rm': F.novos.splice(+d.i, 1); drawEntry(); break;
@@ -1486,7 +1558,7 @@ document.addEventListener('click', async ev => {
 });
 document.addEventListener('input', ev => {
   const el = ev.target, k = el.dataset.input; if (!k) return;
-  if (k === 'f') { F[el.dataset.k] = el.value; if (el.dataset.k === 'amount' && $('#folha-sum')) $('#folha-sum').innerHTML = folhaSumHTML(); }
+  if (k === 'f') { F[el.dataset.k] = el.value; if (el.dataset.k === 'amount' && $('#folha-sum')) $('#folha-sum').innerHTML = folhaSumHTML(); if (el.dataset.k === 'amount' && $('#fat-sum')) $('#fat-sum').innerHTML = faturaSumHTML(); if (el.dataset.k === 'parcelas') { if (+F.jaPagas >= +F.parcelas) F.jaPagas = '0'; drawEntry(); } }
   if (k === 'search') { S.q = el.value; clearTimeout(S._qt); S._qt = setTimeout(() => { const pos = el.selectionStart; rerender(); const s = $('.search'); if (s) { s.focus(); s.setSelectionRange(pos, pos); } }, 250); }
 
 });
@@ -1506,6 +1578,7 @@ document.addEventListener('change', async ev => {
     F.kind === 'doc' ? drawDoc() : drawEntry();
   }
   if (k === 'import-backup' && el.files[0]) importBackup(el.files[0]);
+  if (k === 'fat-pick') { el.checked ? F.fatSel.add(el.dataset.id) : F.fatSel.delete(el.dataset.id); const fs = $('#fat-sum'); if (fs) fs.innerHTML = faturaSumHTML(); }
   if (k === 'folha-pick') { el.checked ? F.folhaSel.add(el.dataset.id) : F.folhaSel.delete(el.dataset.id); const fs = $('#folha-sum'); if (fs) fs.innerHTML = folhaSumHTML(); }
   if (k === 'disc') { el.checked ? F.sel.add(el.dataset.id) : F.sel.delete(el.dataset.id); }
 });
