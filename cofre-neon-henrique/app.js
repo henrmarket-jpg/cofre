@@ -711,7 +711,8 @@ function exportCSV() {
   const list = periodEntries().sort((a, b) => a.date.localeCompare(b.date));
   const rows = [['Data', 'Tipo', 'Valor', 'De onde veio / Com o que foi', 'Natureza', 'Motivo', 'Para que foi', 'Evento', 'Comprovantes', 'Chave NFC-e']];
   for (const e of list) rows.push([fmtDate(e.date), e.type === 'in' ? 'Entrada' : 'Saída', (e.amount / 100).toFixed(2).replace('.', ','), e.type === 'in' ? origemDe(e.origin)?.label : categoriaDe(e.category)?.label, NATUREZAS[natDe(e)].label, e.motivo, e.paraQue, S.events.find(v => v.id === e.eventId)?.name || '', (e.attachments || []).length, e.nfce?.chave || '']);
-  const csv = '﻿' + rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
+  const cell = c => { let t = String(c ?? ''); if (/^[=+\-@\t\r]/.test(t) && !/^-?\d+([.,]\d+)?$/.test(t)) t = "'" + t; return `"${t.replace(/"/g, '""')}"`; };
+  const csv = '\ufeff' + rows.map(r => r.map(cell).join(';')).join('\r\n');
   const name = `lancamentos-${CFG.id}-${S.repMode === 'mes' ? S.month : S.repYear}.csv`;
   shareOrDownload(new Blob([csv], { type: 'text/csv' }), name);
 }
@@ -886,10 +887,35 @@ async function exportBackup() {
   const data = await buildData(true);
   await shareOrDownload(new Blob([JSON.stringify(data)], { type: 'application/json' }), `backup-${CFG.id}-${today()}.json`);
 }
+const okId = x => typeof x === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(x);
+const okDate = x => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x);
+// Limpa registros vindos de backup/Drive antes de guardar (evita dados adulterados)
+function cleanRec(store, r) {
+  if (!r || typeof r !== 'object' || !okId(r.id)) return null;
+  r = { ...r };
+  if (store === 'entries') {
+    if (!okDate(r.date) || !['in', 'out'].includes(r.type) || !Number.isFinite(r.amount)) return null;
+    r.amount = Math.round(Math.abs(r.amount));
+    if (r.eventId && !okId(r.eventId)) r.eventId = null;
+    if (!okDate(r.discardAfter)) r.discardAfter = descarteDe(r.date);
+    r.nfce = r.nfce ? { chave: String(r.nfce.chave || '').replace(/\D/g, '').slice(0, 44), url: /^https?:\/\//i.test(r.nfce.url || '') ? String(r.nfce.url).slice(0, 500) : '' } : null;
+  } else {
+    if (r.date && !okDate(r.date)) r.date = '';
+    if (r.discardAfter && !okDate(r.discardAfter)) r.discardAfter = '';
+  }
+  for (const k of ['motivo', 'paraQue', 'name', 'notes']) if (k in r) r[k] = String(r[k] ?? '').slice(0, 2000);
+  r.attachments = (Array.isArray(r.attachments) ? r.attachments : []).filter(a => a && okId(a.id)).map(a => ({
+    id: a.id, name: String(a.name || 'arquivo').slice(0, 200), mime: /^[\w.+-]+\/[\w.+-]+$/.test(a.mime || '') ? a.mime : 'application/octet-stream',
+    size: Number(a.size) || 0, slot: ['comprovante', 'nota', 'pagamento', 'doc'].includes(a.slot) ? a.slot : (store === 'docs' ? 'doc' : 'comprovante'),
+    ...(/^[A-Za-z0-9_-]{10,100}$/.test(a.driveId || '') ? { driveId: a.driveId } : {}),
+  }));
+  return r;
+}
 async function mergeData(data, getFile) {
   let n = 0;
   for (const [store, key] of [['entries', 'entries'], ['events', 'events'], ['docs', 'docs']]) {
-    for (const rec of data[key] || []) {
+    for (const raw of (Array.isArray(data[key]) ? data[key] : []).slice(0, 50000)) {
+      const rec = cleanRec(store, raw); if (!rec) continue;
       const cur = await dbGet(store, rec.id);
       if (!cur || (rec.updatedAt || 0) > (cur.updatedAt || 0)) { await dbPut(store, rec); n++; }
       for (const a of rec.attachments || []) if (!(await dbGet('files', a.id))) { const f = await getFile(a); if (f) await dbPut('files', f); }
@@ -902,7 +928,7 @@ async function importBackup(file) {
     const data = JSON.parse(await file.text());
     if (data.app !== 'cofre-comprovantes') return toast('Este arquivo não é um backup do app.');
     const files = new Map((data.files || []).map(f => [f.id, f]));
-    const n = await mergeData(data, async a => { const f = files.get(a.id); return f ? { id: f.id, name: f.name, mime: f.mime, size: 0, blob: b64ToBlob(f.data, f.mime), driveId: null } : null; });
+    const n = await mergeData(data, async a => { const f = files.get(a.id); return f && /^(image\/[\w.+-]+|application\/pdf)$/.test(f.mime || '') ? { id: f.id, name: f.name, mime: f.mime, size: 0, blob: b64ToBlob(f.data, f.mime), driveId: null } : null; });
     await loadAll(); rerender(); toast(`Backup importado: ${n} registro(s) novo(s) ou atualizado(s).`);
   } catch (e) { console.error(e); toast('Não consegui ler o backup.'); }
 }
@@ -1079,6 +1105,7 @@ async function loginSubmit() {
       try { r = await fetch(SCRIPT_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ user, token, action: 'login' }) }).then(x => x.json()); }
       catch { msg('Não consegui falar com o Google. Confira a internet.'); return; }
       ok = !!r.ok;
+      if (r.bloqueado) { msg('Bloqueado no servidor por muitas tentativas erradas. Espere 15 minutos.'); return; }
       if (ok) { const salt = hex(crypto.getRandomValues(new Uint8Array(16))); localStorage.setItem(vkey, JSON.stringify({ salt, hash: await pbkdf2hex(pass, salt) })); }
     }
     if (!ok) {
@@ -1123,7 +1150,7 @@ async function checkShareInbox() {
   history.replaceState(null, '', location.pathname + location.hash);
   const c = await caches.open('share-inbox'); const keys = await c.keys();
   const pending = [];
-  for (const k of keys) { const r = await c.match(k); const blob = await r.blob(); const name = decodeURIComponent(r.headers.get('X-Name') || 'comprovante'); pending.push({ blob, name }); await c.delete(k); }
+  for (const k of keys) { const r = await c.match(k); const blob = await r.blob(); if (blob.size > 15 * 1048576 || !/^(image\/|application\/pdf)/.test(blob.type)) { await c.delete(k); continue; } const name = decodeURIComponent(r.headers.get('X-Name') || 'comprovante'); pending.push({ blob, name }); await c.delete(k); }
   if (!pending.length) return;
   F = newEntryState(); F.kind = 'entry';
   for (const p of pending) { const b = await compressImage(p.blob); F.pending.push({ tmp: uid(), slot: 'comprovante', blob: b, name: p.name, url: URL.createObjectURL(b) }); }
@@ -1233,6 +1260,7 @@ async function storageInfo() {
 new MutationObserver(() => storageInfo()).observe(document.getElementById('view'), { childList: true });
 
 (async function init() {
+  if (window.top !== window.self) { document.body.innerHTML = ''; return; } // não roda dentro de outro site
   if (location.hash.startsWith('#setup=')) history.replaceState(null, '', location.pathname + '#inicio');
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
