@@ -182,3 +182,15 @@ em.in{background:var(--in)}em.out{background:var(--out)}em.ev{background:var(--e
   @page{margin:14mm}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* entrada */
+.login h2{margin:14px 0 12px}
+.who{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
+.who-btn{padding:16px 10px;border-radius:16px;border:1.5px solid var(--line);background:var(--surface);font-size:1.05rem;font-weight:700;cursor:pointer}
+.who-btn.on{border-color:var(--primary);background:var(--primary);color:var(--primary-ink)}
+.pass-row{display:flex;gap:8px;margin-bottom:6px}
+.pass-row input{flex:1;min-width:0;padding:14px;border-radius:14px;border:1px solid var(--line);background:var(--surface);font-size:1.05rem;outline:none}
+.pass-row input:focus{border-color:var(--primary)}
+.pass-row input:disabled{opacity:.5}
+.eye{width:50px;border-radius:14px;border:1px solid var(--line);background:var(--surface);cursor:pointer;font-size:1.1rem}
+#login-msg{min-height:1.4em;margin-top:8px}

@@ -2,7 +2,14 @@
    Tudo fica salvo no próprio celular (IndexedDB). Sincronização opcional com o Google Drive. */
 'use strict';
 
-const CFG = window.APP_CONFIG;
+const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzPtoH8tpysDEmRybTfvgzvPqQQyVVchMv5knBv_QMYIG5oBDCxtqug_StPSxImuYL7/exec';
+const PROFILES = {
+  Henrique: { id: 'henrique', owner: 'Henrique', name: 'Cofre Neon', db: 'cofre-henrique', theme: 'neon', folder: 'cofre-neon-henrique', color: '#04070a' },
+  Paula: { id: 'paula', owner: 'Paula', name: 'Cofrinho Sakura', db: 'cofre-paula', theme: 'sakura', folder: 'cofrinho-sakura-paula', color: '#ffe4ee' },
+};
+let CFG = { ...window.APP_CONFIG };
+const SESSION = { user: null };
+const gset = (k, v) => { const key = 'cofre:' + k; if (v === undefined) return localStorage.getItem(key); if (v === null) localStorage.removeItem(key); else localStorage.setItem(key, v); };
 const LIMITE_IR_MES = 500000;      // R$ 5.000,00 em centavos (isenção mensal do IR, rendimentos tributáveis)
 const LIMITE_NANO_ANO = 5500000;   // R$ 55.000,00 em centavos (teto do nanoempreendedor em 2027)
 
@@ -190,6 +197,7 @@ async function openFile(id) {
 /* ---------- Navegação ---------- */
 const VIEWS = { inicio: renderHome, lancamentos: renderList, calendario: renderCalendar, eventos: renderEvents, mais: renderMore, documentos: renderDocs, relatorios: renderReports, config: renderConfig };
 function route() {
+  if (!DB || !SESSION.user) return;
   const v = (location.hash.slice(1) || 'inicio').split('/')[0];
   const fn = VIEWS[v] || renderHome;
   $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.view === v || (a.dataset.view === 'mais' && ['documentos', 'relatorios', 'config', 'mais'].includes(v))));
@@ -405,28 +413,23 @@ function renderReports() {
 }
 
 function renderConfig() {
-  const hasPin = !!setting('pinHash');
-  const surl = setting('scriptUrl') || '', skey = setting('scriptKey') || '';
+
   const pend = pendingUploads();
   const last = setting('lastSync');
   return `
   <h2 class="title">Configurações</h2>
   <section class="card">
     <h3>Segurança</h3>
-    <p class="muted small">${hasPin ? 'Senha ativada. O app pede a senha ao abrir.' : 'Sem senha. Recomendado ativar.'}</p>
-    <button class="btn full" data-action="set-pin">${hasPin ? 'Trocar senha' : 'Criar senha de 4 a 6 números'}</button>
-    ${hasPin ? '<button class="btn ghost full" data-action="remove-pin">Remover senha</button>' : ''}
+    <p class="muted small">Você entrou como <b>${esc(CFG.owner)}</b>. O app pede a senha sempre que abre e depois de 2 minutos fora dele. A senha não pode ser trocada pelo app.</p>
+    <button class="btn ghost full" data-action="logout">Sair / trocar de usuário</button>
   </section>
   <section class="card">
     <h3>Google Drive</h3>
     <p class="muted small">Tudo que você lança fica guardado no celular e sobe sozinho para o Drive assim que tiver internet, organizado em “Comprovantes - ${esc(CFG.owner)} / Ano / Mês”, com uma planilha de todos os lançamentos.</p>
-    <p class="hint warn">Dica: use uma <b>conta Google pouco usada</b>, só para os comprovantes. Assim sobra mais espaço dos 15 GB grátis.</p>
-    <label class="field"><span>Endereço do porteiro do Drive</span><input data-input="script-url" value="${esc(surl)}" placeholder="https://script.google.com/macros/s/…/exec"></label>
-    <label class="field"><span>Chave secreta</span><input data-input="script-key" value="${esc(skey)}" placeholder="cole a chave aqui" autocomplete="off"></label>
     <label class="check"><input type="checkbox" data-input="delete-local" ${setting('deleteLocal') !== '0' ? 'checked' : ''}> Depois que subir, apagar a foto do celular (fica só uma miniatura)</label>
-    <button class="btn full" data-action="drive-test" ${surl && skey ? '' : 'disabled'}>Testar conexão</button>
-    <button class="btn ghost full" data-action="drive-sync" ${surl && skey ? '' : 'disabled'}>Enviar agora${pend ? ` (${pend} pendente${pend > 1 ? 's' : ''})` : ''}</button>
-    <button class="btn ghost full" data-action="drive-restore" ${surl && skey ? '' : 'disabled'}>Restaurar do Drive (celular novo)</button>
+    <button class="btn full" data-action="drive-test" ${driveReady() ? '' : 'disabled'}>Testar conexão</button>
+    <button class="btn ghost full" data-action="drive-sync" ${driveReady() ? '' : 'disabled'}>Enviar agora${pend ? ` (${pend} pendente${pend > 1 ? 's' : ''})` : ''}</button>
+    <button class="btn ghost full" data-action="drive-restore" ${driveReady() ? '' : 'disabled'}>Buscar lançamentos do Drive</button>
     <p class="muted small" id="drive-info">${last ? 'Último envio: ' + new Date(Number(last)).toLocaleString('pt-BR') : 'Ainda não enviado.'}</p>
   </section>
   <section class="card">
@@ -907,12 +910,18 @@ async function importBackup(file) {
 /* ---------- Google Drive (pelo porteiro Apps Script) ---------- */
 let syncing = false, syncTimer = null;
 function markDirty() { setting('dirty', '1'); scheduleSync(3000); }
-const driveReady = () => !!(setting('scriptUrl') && setting('scriptKey'));
+const driveReady = () => !!(SESSION.user && setting('token'));
 function scheduleSync(ms = 3000) { clearTimeout(syncTimer); syncTimer = setTimeout(() => syncNow(true), ms); }
 async function scriptCall(action, payload = {}) {
-  const r = await fetch(setting('scriptUrl'), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: setting('scriptKey'), owner: CFG.owner, action, ...payload }) });
+  const r = await fetch(SCRIPT_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ user: SESSION.user, token: setting('token'), action, ...payload }) });
   const j = await r.json();
-  if (!j.ok) throw new Error(j.error || 'erro no Drive');
+  if (!j.ok) {
+    if (/senha/.test(j.error || '')) { // senha trocada no script: pede de novo
+      localStorage.removeItem('cofre:verifier:' + SESSION.user); setting('token', null); SESSION.user = null;
+      showLogin(CFG.owner, 'A senha mudou. Entre de novo com a senha nova.');
+    }
+    throw new Error(j.error || 'erro no Drive');
+  }
   return j;
 }
 function pendingUploads() {
@@ -921,7 +930,7 @@ function pendingUploads() {
   return n;
 }
 function driveCard(days) {
-  if (!driveReady()) return `<button class="card alert soft" data-action="go-config"><b>☁ Ligue o Google Drive</b><span>Para os comprovantes subirem sozinhos e não depender do celular</span></button>`;
+  if (!driveReady()) return `<div class="card alert soft"><b>☁ Drive ainda não ligado neste celular</b><span>Saia e entre de novo com internet para ligar</span></div>`;
   const pend = pendingUploads();
   if (pend) return `<button class="card alert soft" data-action="drive-sync"><b>⏳ ${pend} arquivo${pend > 1 ? 's' : ''} esperando para subir ao Drive</b><span>${navigator.onLine ? 'Enviando… toque para tentar agora' : 'Sobe sozinho quando voltar a internet'}</span></button>`;
   if (days !== null && days >= 7) return `<button class="card alert" data-action="drive-sync"><b>Sem falar com o Drive há ${days} dias</b><span>Toque para enviar</span></button>`;
@@ -1018,36 +1027,94 @@ async function driveRestore() {
 window.addEventListener('online', () => scheduleSync(1500));
 setInterval(() => { if (pendingUploads() || setting('dirty')) syncNow(true); }, 60000);
 
-/* ---------- Senha ---------- */
-async function hashPin(pin) {
-  let salt = setting('pinSalt'); if (!salt) { salt = uid(); setting('pinSalt', salt); }
-  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + ':' + pin));
-  return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join('');
+/* ---------- Entrada (Henrique ou Paula, senha conferida pelo script do Google) ---------- */
+const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+const sha256hex = async t => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)));
+async function pbkdf2hex(pass, salt) {
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveBits']);
+  return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(salt), iterations: 150000 }, k, 256));
 }
-let pinBuf = '', pinMode = 'unlock', pinFirst = '';
-function showLock(mode = 'unlock') {
-  pinMode = mode; pinBuf = ''; pinFirst = '';
+const lockLeft = () => Math.max(0, Number(gset('lockUntil') || 0) - Date.now());
+function registerFail() {
+  const n = Number(gset('fails') || 0) + 1; gset('fails', String(n));
+  if (n >= 5) gset('lockUntil', String(Date.now() + (n >= 10 ? 300 : 30) * 1000));
+  return n;
+}
+let loginUser = null;
+function showLogin(pre, msg) {
+  loginUser = pre && PROFILES[pre] ? pre : null;
   const l = $('#lock');
-  l.innerHTML = `<div class="lock-inner"><div class="lock-art"></div><h2>${esc(CFG.name)}</h2><p id="pin-msg">${mode === 'unlock' ? 'Digite sua senha' : 'Crie uma senha (4 a 6 números)'}</p><div class="pin-dots" id="pin-dots"></div>
-  <div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9, '', 0, '⌫'].map(k => k === '' ? '<span></span>' : `<button data-action="pin-key" data-k="${k}">${k}</button>`).join('')}</div>
-  ${mode === 'unlock' ? '' : '<button class="link" data-action="pin-cancel">Cancelar</button>'}${mode === 'set' ? '<button class="btn small" data-action="pin-ok">Confirmar</button>' : ''}</div>`;
-  l.classList.add('open'); drawDots();
+  l.innerHTML = `<div class="lock-inner login">
+    <div class="lock-art"></div>
+    <h2>Quem está entrando?</h2>
+    <div class="who">${Object.keys(PROFILES).map(u => `<button class="who-btn ${loginUser === u ? 'on' : ''}" data-action="who" data-u="${u}">${u}</button>`).join('')}</div>
+    <div class="pass-row"><input id="login-pass" type="password" placeholder="Senha" autocomplete="current-password" ${loginUser ? '' : 'disabled'}><button class="eye" data-action="toggle-pass" aria-label="Mostrar senha">👁</button></div>
+    <button class="btn full" data-action="login-go" ${loginUser ? '' : 'disabled'}>Entrar</button>
+    <p id="login-msg" class="muted small">${esc(msg || '')}</p>
+  </div>`;
+  l.classList.add('open');
+  const i = $('#login-pass');
+  i.addEventListener('keydown', e => { if (e.key === 'Enter') loginSubmit(); });
+  if (loginUser) setTimeout(() => i.focus(), 50);
 }
-function drawDots() { $('#pin-dots').innerHTML = Array.from({ length: pinMode === 'unlock' ? Number(setting('pinLen') || 6) : Math.max(4, pinBuf.length) }, (_, i) => `<i class="${i < pinBuf.length ? 'on' : ''}"></i>`).join(''); }
-async function pinKey(k) {
-  if (k === '⌫') pinBuf = pinBuf.slice(0, -1); else if (pinBuf.length < 6) pinBuf += k;
-  drawDots();
-  const len = Number(setting('pinLen') || 6);
-  if (pinMode === 'unlock' && pinBuf.length === len) {
-    if (await hashPin(pinBuf) === setting('pinHash')) { $('#lock').classList.remove('open'); pinBuf = ''; }
-    else { $('#pin-msg').textContent = 'Senha errada, tente de novo'; pinBuf = ''; drawDots(); }
+function loginPick(u) { showLogin(u); }
+let loggingIn = false;
+async function loginSubmit() {
+  if (loggingIn || !loginUser) return;
+  const msg = t => { const m = $('#login-msg'); if (m) m.textContent = t; };
+  const left = lockLeft();
+  if (left) return msg(`Muitas tentativas erradas. Espere ${Math.ceil(left / 1000)} segundos.`);
+  const pass = $('#login-pass').value;
+  if (!pass) return msg('Digite a senha.');
+  loggingIn = true; msg('Conferindo…');
+  try {
+    const user = loginUser, vkey = 'cofre:verifier:' + user;
+    const token = await sha256hex(`cofre-v1|${user}|${pass}`);
+    const stored = JSON.parse(localStorage.getItem(vkey) || 'null');
+    let ok = false;
+    if (stored) ok = (await pbkdf2hex(pass, stored.salt)) === stored.hash;
+    else {
+      if (!navigator.onLine) { msg('Primeira vez neste celular: precisa de internet para conferir a senha.'); return; }
+      let r;
+      try { r = await fetch(SCRIPT_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ user, token, action: 'login' }) }).then(x => x.json()); }
+      catch { msg('Não consegui falar com o Google. Confira a internet.'); return; }
+      ok = !!r.ok;
+      if (ok) { const salt = hex(crypto.getRandomValues(new Uint8Array(16))); localStorage.setItem(vkey, JSON.stringify({ salt, hash: await pbkdf2hex(pass, salt) })); }
+    }
+    if (!ok) {
+      const n = registerFail();
+      return msg(lockLeft() ? `Senha errada. Bloqueado por ${Math.ceil(lockLeft() / 1000)} segundos.` : `Senha errada.${n >= 3 ? ` Mais ${5 - n} tentativa(s) antes de bloquear.` : ''}`);
+    }
+    gset('fails', null); gset('lockUntil', null);
+    await startSession(user, token, !stored);
+  } finally { loggingIn = false; }
+}
+function applyTheme() {
+  const link = $('#theme-css');
+  const want = CFG.folder === window.APP_CONFIG.folder ? 'theme.css' : `../${CFG.folder}/theme.css`;
+  if (link && link.getAttribute('href') !== want) link.setAttribute('href', want);
+  document.body.className = 'theme-' + CFG.theme;
+  $('meta[name=theme-color]')?.setAttribute('content', CFG.color);
+  document.title = CFG.name;
+}
+async function startSession(user, token, firstTime) {
+  if (DB && CFG.owner !== user) { DB.close(); DB = null; }
+  CFG = { ...CFG, ...PROFILES[user] };
+  SESSION.user = user; gset('lastUser', user);
+  applyTheme();
+  if (!DB) DB = await openDB();
+  setting('token', token); setting('scriptUrl', null); setting('scriptKey', null); setting('pinHash', null);
+  await loadAll();
+  $('#lock').classList.remove('open'); $('#lock').innerHTML = '';
+  route();
+  checkShareInbox();
+  if (firstTime && !S.entries.length && !S.docs.length) {
+    try {
+      const r = await scriptCall('getData');
+      if (r.data) { const n = await mergeData(JSON.parse(r.data), async () => null); await loadAll(); rerender(); if (n) toast(`Bem-vindo de volta! ${n} registro(s) trazidos do Drive.`, 4000); }
+    } catch (e) { console.warn(e); }
   }
-}
-async function pinOk() {
-  if (pinBuf.length < 4) return toast('Use de 4 a 6 números.');
-  if (!pinFirst) { pinFirst = pinBuf; pinBuf = ''; $('#pin-msg').textContent = 'Digite de novo para confirmar'; drawDots(); return; }
-  if (pinFirst !== pinBuf) { pinFirst = ''; pinBuf = ''; $('#pin-msg').textContent = 'Não bateu. Crie de novo'; drawDots(); return; }
-  setting('pinHash', await hashPin(pinBuf)); setting('pinLen', String(pinBuf.length)); $('#lock').classList.remove('open'); toast('Senha criada ✓'); rerender();
+  scheduleSync(1500);
 }
 
 /* ---------- Compartilhar do app do banco (Web Share Target) ---------- */
@@ -1118,27 +1185,24 @@ document.addEventListener('click', async ev => {
     case 'drive-sync': syncNow(false); break;
     case 'drive-test': driveTest(); break;
     case 'drive-restore': driveRestore(); break;
-    case 'set-pin': showLock('set'); break;
-    case 'remove-pin': if (confirm('Remover a senha do app?')) { setting('pinHash', null); rerender(); } break;
-    case 'pin-key': pinKey(d.k); break;
-    case 'pin-ok': pinOk(); break;
-    case 'pin-cancel': $('#lock').classList.remove('open'); break;
+    case 'logout': SESSION.user = null; showLogin(null); break;
+    case 'who': loginPick(d.u); break;
+    case 'login-go': loginSubmit(); break;
+    case 'toggle-pass': { const i = $('#login-pass'); i.type = i.type === 'password' ? 'text' : 'password'; break; }
   }
 });
 document.addEventListener('input', ev => {
   const el = ev.target, k = el.dataset.input; if (!k) return;
   if (k === 'f') { F[el.dataset.k] = el.value; }
   if (k === 'search') { S.q = el.value; clearTimeout(S._qt); S._qt = setTimeout(() => { const pos = el.selectionStart; rerender(); const s = $('.search'); if (s) { s.focus(); s.setSelectionRange(pos, pos); } }, 250); }
-  if (k === 'script-url') { setting('scriptUrl', el.value.trim() || null); }
-  if (k === 'script-key') { setting('scriptKey', el.value.trim() || null); }
-  if (k === 'script-url' || k === 'script-key') $$('[data-action^=drive-]').forEach(x => x.disabled = !driveReady());
+
 });
 document.addEventListener('change', async ev => {
   const el = ev.target, k = el.dataset.input; if (!k) return;
   if (k === 'f' && el.dataset.k === 'eventId' && el.value === '__new') { el.value = F.eventId || ''; openEventForm(null); return; }
   if (k === 'f' && F) { F[el.dataset.k] = el.value; if (F.kind === 'entry' && ['eventId', 'amount', 'date'].includes(el.dataset.k)) { const w = $('#warns'); if (w) w.innerHTML = entryWarnings().map(([t, m]) => `<p class="hint ${t}">${esc(m)}</p>`).join(''); } }
   if (k === 'f-check') { F[el.dataset.k] = el.checked; if (F.kind === 'doc') drawDoc(); }
-  if (k === 'script-url' || k === 'script-key') { $$('[data-action^=drive-]').forEach(b => b.disabled = !driveReady()); if (driveReady()) scheduleSync(800); }
+
   if (k === 'delete-local') { setting('deleteLocal', el.checked ? '1' : '0'); if (el.checked) scheduleSync(500); }
   if (k === 'attach') {
     for (const file of el.files) {
@@ -1156,7 +1220,7 @@ document.addEventListener('change', async ev => {
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) hiddenAt = Date.now();
-  else if (setting('pinHash') && hiddenAt && Date.now() - hiddenAt > 120000) showLock('unlock');
+  else if (SESSION.user && hiddenAt && Date.now() - hiddenAt > 120000) { const u = SESSION.user; SESSION.user = null; showLogin(u); }
 });
 window.addEventListener('hashchange', route);
 
@@ -1168,25 +1232,9 @@ async function storageInfo() {
 }
 new MutationObserver(() => storageInfo()).observe(document.getElementById('view'), { childList: true });
 
-function applySetupLink() {
-  const m = location.hash.match(/^#setup=([A-Za-z0-9_\-]+)/);
-  if (!m) return false;
-  try {
-    const cfg = JSON.parse(decodeURIComponent(escape(atob(m[1].replace(/-/g, '+').replace(/_/g, '/')))));
-    if (cfg.u && cfg.k) { setting('scriptUrl', cfg.u); setting('scriptKey', cfg.k); }
-  } catch (e) { console.warn('setup', e); }
-  history.replaceState(null, '', location.pathname + '#inicio');
-  return true;
-}
 (async function init() {
-  const fromSetup = applySetupLink();
-  DB = await openDB();
-  await loadAll();
+  if (location.hash.startsWith('#setup=')) history.replaceState(null, '', location.pathname + '#inicio');
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
-  route();
-  if (setting('pinHash')) showLock('unlock');
-  checkShareInbox();
-  if (fromSetup && driveReady()) setTimeout(() => toast('☁ Google Drive conectado! Tudo vai subir sozinho.', 5000), 800);
-  scheduleSync(2500);
+  showLogin(gset('lastUser') || window.APP_CONFIG.owner);
 })();
