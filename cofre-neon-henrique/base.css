@@ -224,3 +224,4 @@ em.in{background:var(--in)}em.out{background:var(--out)}em.ev{background:var(--e
 .gbar{fill:var(--c1);opacity:.85}.gbar.sel{fill:var(--c2);opacity:1}
 .gdays-axis{display:flex;justify-content:space-between;font-size:.75rem;opacity:.6}
 .center{text-align:center}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}.grid2 .field{min-width:0}
