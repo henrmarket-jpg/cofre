@@ -2302,9 +2302,9 @@ function renderMemorias() {
   ${relHead('Nossas memórias 💕')}
   <button class="btn primary full" data-action="mem-novo">+ Guardar um momento</button>
   ${Object.entries(porMes).map(([mes, l]) => `<h3 class="section">${MESES[+mes.slice(5) - 1]} ${mes.slice(0, 4)}</h3>${l.map(m => `<div class="card mem" data-action="mem-edit" data-id="${m.id}">
-    ${(m.thumbs || []).length ? `<div class="mem-fotos">${m.thumbs.map(t => /^data:image\/(jpeg|png|webp);base64,/.test(t) ? `<img src="${t}" alt="">` : '').join('')}</div>` : ''}
+    ${(m.thumbs || []).length ? `<div class="mem-fotos">${m.thumbs.map((t, i) => /^data:image\/(jpeg|png|webp);base64,/.test(t) ? `<img src="${t}" alt="" data-action="mem-foto" data-id="${m.id}" data-i="${i}">` : '').join('')}</div>` : ''}${(m.fotos || []).some(f => String(f).startsWith('local:')) ? '<small class="muted">⏳ foto aguardando envio ao Drive</small>' : ''}
     <b>${esc(m.titulo)}</b><small>${fmtDateLong(m.data)} · ${esc(m.autor)}</small>${m.texto ? `<p>${esc(m.texto)}</p>` : ''}</div>`).join('')}`).join('') || emptyState('Guardem aqui os momentos especiais de vocês.')}
-  <p class="muted small center">As fotos aparecem em miniatura para os dois. O envio das fotos em tamanho original para o Drive do álbum será ligado quando você me mostrar qual Drive usar — até lá ficam guardadas no celular de quem tirou.</p></div>`;
+  <p class="muted small center">As fotos originais vão para a pasta "Álbum do Casal" no Google Drive. Enquanto não sobem, ficam guardadas no celular de quem tirou. Toque numa foto para ver em tamanho grande.</p></div>`;
 }
 async function miniatura(file, max = 360) {
   const img = await createImageBitmap(file); const s = Math.min(1, max / Math.max(img.width, img.height));
@@ -2313,21 +2313,21 @@ async function miniatura(file, max = 360) {
 }
 function memForm(id) {
   const m = id ? P.memorias.find(x => x.id === id) : null;
-  F = { kind: 'mem', id: m?.id || null, titulo: m?.titulo || '', data: m?.data || today(), texto: m?.texto || '', thumbs: [...(m?.thumbs || [])], novos: [] };
+  F = { kind: 'mem', id: m?.id || null, titulo: m?.titulo || '', data: m?.data || today(), texto: m?.texto || '', fotosItens: (m?.thumbs || []).map((t, i) => ({ t, d: (m.fotos || [])[i] || '' })) };
   drawMem(!!m);
 }
 function drawMem(edit) {
   sheet(edit ? 'Memória' : 'Novo momento', `${fld('Título', 'titulo', F.titulo, 'maxlength="80" placeholder="Ex.: Nosso primeiro encontro"')}${fld('Dia', 'data', F.data, 'type="date"')}${area('Conte como foi', 'texto', F.texto, 'maxlength="2000" rows="4"')}
-    <div class="mem-fotos edit">${F.thumbs.map((t, i) => `<div><img src="${t}" alt=""><button class="x-inline" data-action="mem-fdel" data-i="${i}">×</button></div>`).join('')}</div>
-    ${F.thumbs.length < 4 ? `<label class="btn ghost full">📷 Adicionar fotos<input type="file" accept="image/*" multiple hidden data-input="mem-fotos"></label>` : ''}`,
+    <div class="mem-fotos edit">${F.fotosItens.map((x, i) => `<div><img src="${x.t}" alt=""><button class="x-inline" data-action="mem-fdel" data-i="${i}">×</button></div>`).join('')}</div>
+    ${F.fotosItens.length < 4 ? `<label class="btn ghost full">📷 Adicionar fotos<input type="file" accept="image/*" multiple hidden data-input="mem-fotos"></label>` : ''}`,
     `${edit ? '<button class="btn ghost danger" data-action="mem-del">Apagar</button>' : ''}<button class="btn primary grow" data-action="mem-salvar">Salvar</button>`);
 }
 async function memSalvar() {
   if (!F.titulo.trim()) return toast('Dê um título.'); if (!okDate(F.data)) return toast('Data inválida.');
-  const id = F.id || novoId();
-  for (const f of F.novos) { try { await saveFile(f, f.name || 'foto.jpg'); } catch { } }
-  const pend = JSON.parse(localStorage.getItem('cofre:album-pendente') || '[]'); if (F.novos.length) { pend.push({ mem: id, n: F.novos.length, em: Date.now() }); localStorage.setItem('cofre:album-pendente', JSON.stringify(pend.slice(-200))); }
-  if (await portalSave('memorias', { id, titulo: F.titulo.trim().slice(0, 80), data: F.data, texto: F.texto.slice(0, 2000), thumbs: F.thumbs.slice(0, 4), autor: SESSION.user, em: Date.now() }, 'Memória guardada 💕')) closeSheet();
+  const id = F.id || novoId(), its = F.fotosItens.slice(0, 4);
+  for (const x of its) if (x.file) { try { const meta = await saveFile(x.file, x.file.name || 'foto.jpg'); x.d = 'local:' + meta.id; } catch { x.d = ''; } delete x.file; }
+  const old = P.memorias.find(x => x.id === id);
+  if (await portalSave('memorias', { id, titulo: F.titulo.trim().slice(0, 80), data: F.data, texto: F.texto.slice(0, 2000), thumbs: its.map(x => x.t), fotos: its.map(x => x.d || ''), autor: old?.autor || SESSION.user, em: Date.now() }, 'Memória guardada 💕')) { closeSheet(); albumSync(); }
 }
 // Sonhos
 function renderSonhos() {
@@ -2522,7 +2522,8 @@ portalAction = async function (a, d) {
     case 'vg-cdel': await vgUpd(x => x.check.splice(+d.i, 1)); return true;
     case 'mem-novo': memForm(null); return true;
     case 'mem-edit': memForm(d.id); return true;
-    case 'mem-fdel': F.thumbs.splice(+d.i, 1); drawMem(!!F.id); return true;
+    case 'mem-fdel': F.fotosItens.splice(+d.i, 1); drawMem(!!F.id); return true;
+    case 'mem-foto': await verFotoAlbum(d.id, +d.i); return true;
     case 'mem-salvar': await memSalvar(); return true;
     case 'mem-del': if (confirm('Apagar esta memória?')) { const id = F.id; closeSheet(); await portalDelete('memorias', id); } return true;
     case 'sonho-tipo': P.sonhoTipo = d.k; $$('[data-action=sonho-tipo]').forEach(b => b.classList.toggle('on', b.dataset.k === d.k)); return true;
@@ -2554,7 +2555,7 @@ portalInput = async function (k, el) {
   if (k === 'sonho-ok') { const s = P.sonhos.find(x => x.id === el.dataset.id); if (s) await portalSave('sonhos', { ...s, feito: el.checked }, el.checked ? 'Realizado! 🎉' : ''); return true; }
   if (k === 'vg-ck') { await vgUpd(x => { x.check[+el.dataset.i].ok = el.checked; }); return true; }
   if (k === 'mem-fotos') {
-    for (const f of [...el.files].slice(0, 4 - F.thumbs.length)) { if (!/^image\//.test(f.type) || f.size > 25e6) continue; try { F.thumbs.push(await miniatura(f)); F.novos.push(f); } catch { } }
+    for (const f of [...el.files].slice(0, 4 - F.fotosItens.length)) { if (!/^image\/(jpeg|png|webp|gif|heic|heif)$/.test(f.type) || f.size > 14e6) { toast('Foto muito grande ou formato não aceito.'); continue; } try { F.fotosItens.push({ t: await miniatura(f), file: f }); } catch { } }
     drawMem(!!F.id); return true;
   }
   if (k === 'perfil-foto') {
@@ -2567,3 +2568,35 @@ portalInput = async function (k, el) {
 document.addEventListener('keydown', ev => {
   if (ev.key === 'Enter' && !ev.shiftKey && ev.target.id === 'chat-txt') { ev.preventDefault(); chatEnviar(); }
 });
+
+/* ---------- Álbum: envia as fotos originais para o Drive (pasta "Álbum do Casal") ---------- */
+let albumRodando = false;
+async function albumSync() {
+  if (albumRodando || !navigator.onLine || !driveReady()) return;
+  albumRodando = true;
+  try {
+    for (const m of P.memorias) {
+      const fotos = [...(m.fotos || [])]; let mudou = false;
+      for (let i = 0; i < fotos.length; i++) {
+        const f = String(fotos[i] || ''); if (!f.startsWith('local:')) continue;
+        const localId = f.slice(6); const rec = await dbGet('files', localId); if (!rec?.blob) continue; // está no celular do outro
+        const [y, mo] = m.data.split('-');
+        const r = await scriptCall('albumUp', { fileId: localId, mime: rec.mime || 'image/jpeg', name: `${m.data} - ${m.titulo} - ${i + 1} [${localId.slice(0, 8)}].${(rec.mime || 'image/jpeg').split('/')[1].replace('jpeg', 'jpg')}`, path: [y, `${mo} - ${MESES[+mo - 1]}`], data: await blobToB64(rec.blob) });
+        if (r.ok && r.driveId) { fotos[i] = r.driveId; mudou = true; await deleteFile(localId); }
+      }
+      if (mudou) { const atual = P.memorias.find(x => x.id === m.id); if (atual) await portalSave('memorias', { ...atual, fotos }); }
+    }
+  } catch (e) { console.warn('album', e); }
+  finally { albumRodando = false; }
+}
+async function verFotoAlbum(memId, i) {
+  const m = P.memorias.find(x => x.id === memId); if (!m) return;
+  const f = String((m.fotos || [])[i] || ''); let url = m.thumbs[i];
+  try {
+    if (f.startsWith('local:')) { const rec = await dbGet('files', f.slice(6)); if (rec?.blob) url = URL.createObjectURL(rec.blob); }
+    else if (f) { toast('Abrindo foto…'); const r = await scriptCall('albumGet', { driveId: f }); if (r.ok) url = URL.createObjectURL(b64ToBlob(r.data, r.mime)); }
+  } catch { toast('Sem internet: mostrando a miniatura.'); }
+  openSheet(`<div class="sheet-head"><button class="icon-btn" data-action="close-sheet">✕</button><h2>${esc(m.titulo)}</h2><span></span></div><img class="foto-grande" src="${url}" alt="">`);
+}
+const _portalStart2 = portalStart;
+portalStart = function () { _portalStart2(); setTimeout(albumSync, 8000); setInterval(() => { if (document.visibilityState === 'visible') albumSync(); }, 120000); };

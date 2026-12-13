@@ -303,3 +303,4 @@ em.in{background:var(--in)}em.out{background:var(--out)}em.ev{background:var(--e
 .secret{cursor:pointer;font-family:ui-monospace,monospace}
 a.card,a.card *{text-decoration:none;color:inherit}
 .roleta span{left:50%;top:50%;width:auto;margin:0;max-width:34%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transform-origin:center}
+.foto-grande{width:100%;border-radius:14px;display:block}
