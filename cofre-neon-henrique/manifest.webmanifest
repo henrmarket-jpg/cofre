@@ -1,8 +1,8 @@
 {
-  "name": "Cofre Neon",
-  "short_name": "Cofre Neon",
+  "name": "Portal do Casal",
+  "short_name": "Portal",
   "id": "./",
-  "start_url": "./#inicio",
+  "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
