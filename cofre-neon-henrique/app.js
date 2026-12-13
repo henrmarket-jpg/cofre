@@ -346,7 +346,14 @@ function renderDocs() {
 }
 
 function periodEntries() {
+  if (S.repMode === 'tudo') return [...S.entries];
   return S.entries.filter(e => S.repMode === 'mes' ? monthKey(e.date) === S.month : e.date.startsWith(String(S.repYear)));
+}
+function periodLabel() {
+  if (S.repMode === 'mes') return MESES[+S.month.slice(5) - 1] + ' de ' + S.month.slice(0, 4);
+  if (S.repMode === 'ano') return 'Ano de ' + S.repYear;
+  const ds = S.entries.map(e => e.date).sort();
+  return ds.length ? `Todo o histórico (${fmtDate(ds[0])} a ${fmtDate(ds[ds.length - 1])})` : 'Todo o histórico';
 }
 function renderReports() {
   const list = periodEntries(), r = resumo(list);
@@ -354,10 +361,10 @@ function renderReports() {
   for (const e of list) {
     if (e.type === 'in') byOrig[e.origin] = (byOrig[e.origin] || 0) + e.amount; else byCat[e.category] = (byCat[e.category] || 0) + e.amount;
   }
-  const nav = S.repMode === 'mes' ? monthNav(S.month, 'rep-month') : `<div class="month-nav"><button class="icon-btn" data-action="rep-year" data-d="-1">‹</button><b>${S.repYear}</b><button class="icon-btn" data-action="rep-year" data-d="1">›</button></div>`;
+  const nav = S.repMode === 'tudo' ? `<p class="center"><b>${esc(periodLabel())}</b></p>` : S.repMode === 'mes' ? monthNav(S.month, 'rep-month') : `<div class="month-nav"><button class="icon-btn" data-action="rep-year" data-d="-1">‹</button><b>${S.repYear}</b><button class="icon-btn" data-action="rep-year" data-d="1">›</button></div>`;
   return `
   <h2 class="title">Relatórios</h2>
-  <div class="chips"><button class="chip ${S.repMode === 'mes' ? 'on' : ''}" data-action="rep-mode" data-m="mes">Mês</button><button class="chip ${S.repMode === 'ano' ? 'on' : ''}" data-action="rep-mode" data-m="ano">Ano</button></div>
+  <div class="chips"><button class="chip ${S.repMode === 'mes' ? 'on' : ''}" data-action="rep-mode" data-m="mes">Mês</button><button class="chip ${S.repMode === 'ano' ? 'on' : ''}" data-action="rep-mode" data-m="ano">Ano</button><button class="chip ${S.repMode === 'tudo' ? 'on' : ''}" data-action="rep-mode" data-m="tudo">Tudo</button></div>
   ${nav}
   <section class="cards3">
     <div class="card stat in"><span>Entrou</span><b>${money(r.in)}</b></div>
@@ -367,9 +374,9 @@ function renderReports() {
   <section class="card"><h3>Entradas por natureza</h3><ul class="nat-list">${['trib', 'isento', 'reembolso', 'naoRenda', 'revisar'].map(k => `<li><span class="badge nat-${k}">${NATUREZAS[k].label}</span><b>${money(r[k])}</b></li>`).join('')}</ul></section>
   <section class="card"><h3>De onde veio</h3><ul class="nat-list">${Object.entries(byOrig).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<li><span>${esc(origemDe(k)?.label || k)}</span><b>${money(v)}</b></li>`).join('') || '<li class="muted">Sem entradas</li>'}</ul></section>
   <section class="card"><h3>Para onde foi</h3><ul class="nat-list">${Object.entries(byCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<li><span>${esc(categoriaDe(k)?.label || k)}</span><b>${money(v)}</b></li>`).join('') || '<li class="muted">Sem saídas</li>'}</ul></section>
-  <button class="btn full" data-action="print-pack">Pacote para o contador (PDF)</button>
+  <button class="btn full" data-action="print-full">Relatório completo para o contador (PDF)</button>
   <button class="btn ghost full" data-action="export-csv">Exportar planilha (CSV)</button>
-  <p class="muted small">No PDF, escolha “Salvar como PDF” na tela de impressão do celular.</p>
+  <p class="muted small">O relatório traz explicações, resumo mês a mês, pontos de atenção, eventos, documentos, a lista de todos os lançamentos e as fotos dos comprovantes. Na tela que abrir, escolha “Salvar como PDF” e depois mande o arquivo para o contador. Comprovantes em PDF não entram nas páginas: mande junto o backup (Configurações).</p>
   `;
 }
 
@@ -703,6 +710,132 @@ async function printPack(list, title, subtitle) {
   setTimeout(() => { window.print(); setTimeout(() => { document.body.classList.remove('printing'); p.innerHTML = ''; }, 500); }, 100);
 }
 
+
+/* ---------- Relatório completo para o contador ---------- */
+async function printFull() {
+  const list = periodEntries().sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0));
+  if (!list.length && !S.docs.length) return toast('Nada para relatar neste período.');
+  toast('Montando o relatório…', 8000);
+  const r = resumo(list);
+  const td = (v, cls = '') => `<td class="${cls}">${v}</td>`;
+  const evName = id => S.events.find(v => v.id === id)?.name || '';
+  let h = `<div class="p-cover"><h1>Relatório financeiro</h1><p class="p-big">${esc(CFG.owner)}</p><p>${esc(periodLabel())}</p>
+  <p>Gerado em ${new Date().toLocaleString('pt-BR')} pelo app ${esc(CFG.name)}</p></div>
+  <h2>Como ler este relatório</h2>
+  <p>Cada entrada de dinheiro foi classificada pela origem informada por ${esc(CFG.owner)}:</p>
+  <ul class="p-legend">
+   <li><b>Renda tributável</b>: salário, alunos do reforço, serviços prestados e vendas de negócio próprio.</li>
+   <li><b>Isento de IR</b>: pensão alimentícia (com decisão judicial ou acordo), venda de bens usados, presentes e ajuda da família.</li>
+   <li><b>Reembolso / racha</b>: dinheiro recebido para pagar algo do grupo ou devolver um gasto. Não é renda; os gastos ligados estão no mesmo evento.</li>
+   <li><b>Não é renda</b>: transferências entre o casal e empréstimos recebidos.</li>
+   <li><b>Revisar</b>: entradas que ${esc(CFG.owner)} não soube classificar e pede que o contador avalie.</li>
+  </ul>
+  <p class="p-small">Os valores e as classificações foram lançados pelo próprio usuário no app. Os comprovantes de cada lançamento estão no fim do relatório.</p>
+  <h2>Resumo do período</h2>
+  <table class="p-sum">
+   <tr><td>Total de entradas</td><td>${money(r.in)}</td><td>Total de saídas</td><td>${money(r.out)}</td></tr>
+   <tr><td>Renda tributável</td><td>${money(r.trib)}</td><td>Isento de IR</td><td>${money(r.isento)}</td></tr>
+   <tr><td>Reembolso / racha</td><td>${money(r.reembolso)}</td><td>Não é renda</td><td>${money(r.naoRenda)}</td></tr>
+   <tr><td>A revisar</td><td>${money(r.revisar)}</td><td>Saldo</td><td>${money(r.in - r.out)}</td></tr>
+   <tr><td>Lançamentos</td><td>${list.length}</td><td>Com comprovante completo</td><td>${list.filter(e => !faltando(e).length).length}</td></tr>
+  </table>`;
+
+  // mês a mês
+  const months = [...new Set(list.map(e => monthKey(e.date)))].sort();
+  if (months.length) {
+    h += `<h2>Mês a mês</h2><table class="p-list"><thead><tr><th>Mês</th><th>Entradas</th><th>Tributável</th><th>Isento</th><th>Reembolso</th><th>Não é renda</th><th>Revisar</th><th>Saídas</th></tr></thead><tbody>`;
+    for (const m of months) {
+      const mr = resumo(list.filter(e => monthKey(e.date) === m));
+      const [y, mm] = m.split('-');
+      h += `<tr>${td(MESES[+mm - 1].slice(0, 3) + '/' + y)}${td(money(mr.in))}${td(money(mr.trib) + (mr.trib > LIMITE_IR_MES ? ' ⚠' : ''), mr.trib > LIMITE_IR_MES ? 'warn' : '')}${td(money(mr.isento))}${td(money(mr.reembolso))}${td(money(mr.naoRenda))}${td(money(mr.revisar))}${td(money(mr.out))}</tr>`;
+    }
+    h += `</tbody></table><p class="p-small">⚠ = renda tributável acima de ${money(LIMITE_IR_MES)} no mês (referência da faixa de isenção mensal do IR).</p>`;
+  }
+
+  // reforço por ano
+  const anos = [...new Set(list.map(e => e.date.slice(0, 4)))].sort();
+  const refRows = anos.map(y => [y, list.filter(e => e.type === 'in' && origemDe(e.origin)?.nano && e.date.startsWith(y)).reduce((s, e) => s + e.amount, 0)]).filter(x => x[1]);
+  if (refRows.length) {
+    h += `<h2>Reforço escolar por ano</h2><table class="p-list"><thead><tr><th>Ano</th><th>Recebido de alunos</th><th>Teto do nanoempreendedor (2027)</th></tr></thead><tbody>${refRows.map(([y, v]) => `<tr>${td(y)}${td(money(v), v > LIMITE_NANO_ANO ? 'warn' : '')}${td(money(LIMITE_NANO_ANO))}</tr>`).join('')}</tbody></table>`;
+  }
+
+  // origens e categorias
+  const byOrig = {}, byCat = {};
+  for (const e of list) { if (e.type === 'in') byOrig[e.origin] = (byOrig[e.origin] || 0) + e.amount; else byCat[e.category] = (byCat[e.category] || 0) + e.amount; }
+  h += `<h2>De onde veio o dinheiro</h2><table class="p-list"><thead><tr><th>Origem</th><th>Classificação</th><th>Total</th></tr></thead><tbody>${Object.entries(byOrig).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr>${td(esc(origemDe(k)?.label || k))}${td(NATUREZAS[origemDe(k)?.nat || 'revisar'].label)}${td(money(v))}</tr>`).join('') || '<tr><td colspan="3">Sem entradas</td></tr>'}</tbody></table>`;
+  h += `<h2>Para onde foi o dinheiro</h2><table class="p-list"><thead><tr><th>Categoria</th><th>Total</th></tr></thead><tbody>${Object.entries(byCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr>${td(esc(categoriaDe(k)?.label || k))}${td(money(v))}</tr>`).join('') || '<tr><td colspan="2">Sem saídas</td></tr>'}</tbody></table>`;
+
+  // pontos de atenção
+  const att = [];
+  const rev = list.filter(e => natDe(e) === 'revisar');
+  if (rev.length) att.push(`<b>${rev.length} entrada(s) para revisar</b>, somando ${money(rev.reduce((s, e) => s + e.amount, 0))}: ${rev.map(e => `${fmtDate(e.date)} ${esc(tituloDe(e))} (${money(e.amount)})`).join('; ')}.`);
+  const sem = list.filter(e => faltando(e).length);
+  if (sem.length) att.push(`<b>${sem.length} lançamento(s) sem comprovante completo</b>: ${sem.slice(0, 40).map(e => `${fmtDate(e.date)} ${esc(tituloDe(e))}`).join('; ')}${sem.length > 40 ? '…' : ''}.`);
+  if (list.some(e => e.origin === 'pensao') && !S.docs.some(d => d.category === 'pensao' && (d.attachments || []).length)) att.push('<b>Há pensão alimentícia lançada, mas nenhum documento da pensão</b> (decisão ou acordo) foi guardado no app.');
+  const over = months.filter(m => resumo(list.filter(e => monthKey(e.date) === m)).trib > LIMITE_IR_MES);
+  if (over.length) att.push(`<b>Renda tributável acima de ${money(LIMITE_IR_MES)}</b> em: ${over.map(m => MESES[+m.slice(5) - 1] + '/' + m.slice(0, 4)).join(', ')}.`);
+  const emp = list.filter(e => e.origin === 'emprestimo');
+  if (emp.length) att.push(`<b>${emp.length} empréstimo(s) recebido(s)</b>, somando ${money(emp.reduce((s, e) => s + e.amount, 0))}.`);
+  const big = list.filter(e => e.origin === 'presente' && e.amount >= 1000000);
+  if (big.length) att.push(`<b>Doação(ões) de valor alto</b>: ${big.map(e => `${fmtDate(e.date)} ${money(e.amount)}`).join('; ')}. Verificar ITCMD.`);
+  h += `<h2>Pontos de atenção</h2>${att.length ? `<ul>${att.map(a => `<li>${a}</li>`).join('')}</ul>` : '<p>Nenhum ponto de atenção encontrado.</p>'}`;
+
+  // eventos
+  const evIds = [...new Set(list.map(e => e.eventId).filter(Boolean))];
+  if (evIds.length) {
+    h += `<h2>Eventos (rateios e vaquinhas)</h2><table class="p-list"><thead><tr><th>Evento</th><th>Data</th><th>Entrou</th><th>Saiu</th><th>Saldo</th><th>Observações</th></tr></thead><tbody>`;
+    for (const id of evIds) { const v = S.events.find(x => x.id === id); const t = resumo(list.filter(e => e.eventId === id)); h += `<tr>${td(esc(v?.name || ''))}${td(v?.date ? fmtDate(v.date) : '')}${td(money(t.in))}${td(money(t.out))}${td(money(t.in - t.out))}${td(esc(v?.notes || ''))}</tr>`; }
+    h += `</tbody></table>`;
+  }
+
+  // documentos
+  if (S.docs.length) {
+    h += `<h2>Documentos guardados</h2><table class="p-list"><thead><tr><th>Documento</th><th>Tipo</th><th>Data</th><th>Arquivos</th><th>Observações</th></tr></thead><tbody>${S.docs.map(d => `<tr>${td(esc(d.name))}${td(esc(DOC_CATS.find(c => c.k === d.category)?.label || ''))}${td(d.date ? fmtDate(d.date) : '')}${td((d.attachments || []).length)}${td(esc(d.notes || ''))}</tr>`).join('')}</tbody></table>`;
+  }
+
+  // lista completa
+  h += `<h2 class="p-break">Todos os lançamentos</h2><table class="p-list p-tiny"><thead><tr><th>Nº</th><th>Data</th><th>Tipo</th><th>Origem / categoria</th><th>Classificação</th><th>Descrição</th><th>Evento</th><th>Valor</th><th>Compr.</th></tr></thead><tbody>`;
+  list.forEach((e, i) => {
+    const desc = [esc(e.motivo), e.paraQue ? `<small>${esc(e.paraQue)}</small>` : '', e.nfce?.chave ? `<small>NFC-e ${esc(e.nfce.chave)}</small>` : ''].filter(Boolean).join('<br>');
+    h += `<tr>${td(i + 1)}${td(fmtDate(e.date))}${td(e.type === 'in' ? 'Entrada' : 'Saída')}${td(esc(e.type === 'in' ? origemDe(e.origin)?.label : categoriaDe(e.category)?.label))}${td(NATUREZAS[natDe(e)].short)}${td(desc)}${td(esc(evName(e.eventId)))}${td((e.type === 'in' ? '+' : '−') + money(e.amount), e.type)}${td(faltando(e).length ? 'falta' : 'ok')}</tr>`;
+  });
+  h += `</tbody></table>`;
+
+  // anexos
+  h += `<h2 class="p-break">Comprovantes</h2><p class="p-small">O número entre colchetes é o mesmo da lista de lançamentos.</p>`;
+  let i = 0;
+  for (const e of list) {
+    i++;
+    const atts = e.attachments || [];
+    if (!atts.length && !e.nfce) continue;
+    h += `<div class="p-item"><b>[${i}] ${fmtDate(e.date)} · ${esc(tituloDe(e))} · ${money(e.amount)}</b>${e.nfce ? `<p>Nota eletrônica (NFC-e), chave ${esc(e.nfce.chave)}${e.nfce.url ? ' · consulta: ' + esc(e.nfce.url) : ''}</p>` : ''}<div class="p-imgs">`;
+    for (const a of atts) {
+      if (a.mime.startsWith('image/')) { const u = await fileURL(a.id); if (u) h += `<figure><img src="${u}"><figcaption>${a.slot === 'nota' ? 'Nota / cupom' : a.slot === 'pagamento' ? 'Comprovante de pagamento' : 'Comprovante de recebimento'}</figcaption></figure>`; }
+      else h += `<p class="p-pdf">Arquivo PDF anexado: ${esc(a.name)} (enviado à parte)</p>`;
+    }
+    h += '</div></div>';
+  }
+  const docAtts = S.docs.filter(d => (d.attachments || []).length);
+  if (docAtts.length) {
+    h += `<h2 class="p-break">Arquivos dos documentos</h2>`;
+    for (const d of docAtts) {
+      h += `<div class="p-item"><b>${esc(d.name)}</b><div class="p-imgs">`;
+      for (const a of d.attachments) {
+        if (a.mime.startsWith('image/')) { const u = await fileURL(a.id); if (u) h += `<figure><img src="${u}"></figure>`; }
+        else h += `<p class="p-pdf">Arquivo PDF: ${esc(a.name)} (enviado à parte)</p>`;
+      }
+      h += '</div></div>';
+    }
+  }
+  h += `<p class="p-small p-foot">Relatório gerado automaticamente a partir dos dados lançados no app ${esc(CFG.name)}. Não substitui a análise de um profissional de contabilidade.</p>`;
+
+  const p = $('#print'); p.innerHTML = h;
+  await Promise.all($$('img', p).map(im => im.complete ? 0 : new Promise(res => { im.onload = im.onerror = res; })));
+  document.body.classList.add('printing');
+  const old = document.title; document.title = `relatorio-${CFG.id}-${S.repMode === 'mes' ? S.month : S.repMode === 'ano' ? S.repYear : 'completo'}`;
+  setTimeout(() => { window.print(); setTimeout(() => { document.body.classList.remove('printing'); p.innerHTML = ''; document.title = old; }, 800); }, 150);
+}
+
 /* ---------- Backup em arquivo ---------- */
 const blobToB64 = b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(',')[1]); fr.readAsDataURL(b); });
 const b64ToBlob = (b64, type) => { const bin = atob(b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Blob([u], { type }); };
@@ -932,6 +1065,7 @@ document.addEventListener('click', async ev => {
     case 'review-discard': reviewDiscard(); break;
     case 'do-discard': doDiscard(); break;
     case 'export-csv': exportCSV(); break;
+    case 'print-full': printFull(); break;
     case 'print-pack': printPack(periodEntries(), 'Pacote para o contador', S.repMode === 'mes' ? (MESES[+S.month.slice(5) - 1] + ' ' + S.month.slice(0, 4)) : 'Ano ' + S.repYear); break;
     case 'export-backup': exportBackup(); break;
     case 'drive-sync': driveSync(); break;
