@@ -332,3 +332,16 @@ a.card,a.card *{text-decoration:none;color:inherit}
 @keyframes bate{50%{scale:1.15}}
 .dist{text-align:center}.dist b{display:block;font-size:2rem;background:linear-gradient(90deg,#ff5f8f,#c86bfa);-webkit-background-clip:text;background-clip:text;color:transparent}
 .dist span{opacity:.7}.dist p{margin:6px 0 0;font-weight:600}
+.mapa{position:relative;overflow:hidden;border-radius:20px;margin:0 auto;background:#e8e4dc;box-shadow:0 6px 24px rgba(255,95,143,.25);border:3px solid #ff8fb3;max-width:100%}
+.mapa img{position:absolute;width:256px;height:256px;max-width:none;user-select:none;pointer-events:none}
+.theme-neon .mapa img{filter:invert(.92) hue-rotate(180deg) saturate(.6) brightness(.9)}
+.theme-neon .mapa{border-color:#22ff88;box-shadow:0 6px 24px rgba(34,255,136,.25)}
+.mapa-linha{position:absolute;left:0;top:0;pointer-events:none}
+.mapa-linha line{stroke:#ff5f8f;stroke-width:3;stroke-dasharray:6 6;stroke-linecap:round;animation:tracejado 1s linear infinite}
+@keyframes tracejado{to{stroke-dashoffset:-12}}
+.mapa-pin{position:absolute;transform:translate(-50%,-90%);display:flex;flex-direction:column;align-items:center;pointer-events:none}
+.mapa-pin i{font-style:normal;font-size:2rem;line-height:1;filter:drop-shadow(0 2px 3px rgba(0,0,0,.35));animation:bate 1.4s ease-in-out infinite}
+.mapa-pin small{background:#fff;color:#c2185b;font-weight:800;font-size:.68rem;padding:1px 7px;border-radius:99px;box-shadow:0 1px 4px rgba(0,0,0,.25);margin-top:2px}
+.mapa-pin.eu::after{content:'';position:absolute;top:10px;width:34px;height:34px;border-radius:50%;border:2px solid #ff5f8f;animation:pulso2 2s ease-out infinite;z-index:-1}
+@keyframes pulso2{from{transform:scale(.6);opacity:.9}to{transform:scale(2.4);opacity:0}}
+.mapa-cred{position:absolute;right:6px;bottom:4px;font-size:.6rem;background:rgba(255,255,255,.8);color:#333;padding:1px 5px;border-radius:6px;text-decoration:none}
