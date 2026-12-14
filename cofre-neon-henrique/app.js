@@ -799,7 +799,7 @@ function faturaCandidates() {
 function initFatura() {
   if (!F || F.type !== 'out' || F.category !== 'fatura' || F.fatSel) return;
   const fim = F.date || today();
-  F.fatSel = new Set(F.id ? S.entries.filter(x => x.faturaId === F.id).map(x => x.id) : faturaCandidates().filter(x => x.date.slice(0, 7) <= fim.slice(0, 7)).map(x => x.id));
+  F.fatSel = new Set(F.id ? S.entries.filter(x => x.faturaId === F.id).map(x => x.id) : []); void fim;
   F.fatParc = {}; if (F.id) for (const x of S.entries) if (x.pagParc?.[F.id]) F.fatParc[x.id] = x.pagParc[F.id];
   if (!F.id && !F.amount) F.amount = fatValorTxt();
 }
@@ -854,6 +854,7 @@ function faturaBlock() {
   const c = faturaCandidates();
   return `<div class="slot folha"><div class="slot-head"><b>Compras desta fatura</b></div>
     <p class="muted small">Marque o que está nesta fatura. Ou digite no Valor quanto vai pagar: o app completa com as compras e a que passar fica parcial.</p>
+    ${c.length > 1 ? `<div class="chips wrap"><button class="chip" data-action="fat-todas">${c.every(x => F.fatSel?.has(x.id)) ? 'Desmarcar todas' : 'Marcar todas'}</button></div>` : ''}
     ${c.length ? c.map(x => { const rest = restanteCompra(x, F.id), par = F.fatParc?.[x.id];
       return `<div class="fat-row"><label class="check-row row"><input type="checkbox" data-input="fat-pick" data-id="${x.id}" ${F.fatSel?.has(x.id) || x.id in (F.fatParc || {}) ? 'checked' : ''}><span class="row-main"><b>${esc(tituloDe(x))}</b><small>${fmtDate(x.date)} · ${esc(categoriaDe(x.category)?.label || '')}${rest < x.amount ? ` · já pago ${money(x.amount - rest)}` : ''}</small></span><b>${money(rest)}</b></label>
       <div class="fat-parc">${par != null ? `<label>Pagou só <input inputmode="decimal" placeholder="0,00" value="${par ? (par / 100).toFixed(2).replace('.', ',') : ''}" data-input="fat-parc" data-id="${x.id}"></label><small class="muted" data-falta="${x.id}">${par ? `fica faltando ${money(Math.max(0, rest - par))}` : ''}</small><button class="link" data-action="fat-parc" data-id="${x.id}">cancelar</button>` : `<button class="link" data-action="fat-parc" data-id="${x.id}">½ pagar só uma parte</button>`}</div></div>`; }).join('') : '<p class="muted small">Nenhuma compra no crédito em aberto.</p>'}
@@ -1689,6 +1690,7 @@ document.addEventListener('click', async ev => {
     case 'share-tipo': if (S.share) { S.share.tipo = d.k; d.k === 'in' ? fimShare() : perguntaShare(); } break;
     case 'share-slot': if (S.share) { S.share.files[S.share.i].slot = d.k; S.share.i++; S.share.i >= S.share.files.length ? fimShare() : perguntaShare(); } break;
     case 'share-cancel': if (S.share) { S.share.files.forEach(f => URL.revokeObjectURL(f.url)); S.share = null; } closeSheet(); toast('Arquivo descartado.'); break;
+    case 'fat-todas': { const c = faturaCandidates(), todas = c.every(x => F.fatSel.has(x.id)); F.fatSel = new Set(); F.fatParc = {}; if (!todas) for (const x of c) if (fatMarcar(x.id, true) === 'cheio') break; fatAtualizar(); redesenharMantendo(); break; }
     case 'fat-sugerir': { fatSugerir(); redesenharMantendo(); break; }
     case 'fat-alvo-off': { F.fatAlvo = null; fatAtualizar(); drawEntry(); break; }
     case 'fat-parc': { const id = d.id; if (id in F.fatParc) delete F.fatParc[id]; else { F.fatParc[id] = 0; F.fatSel.delete(id); } if (!F.fatAlvo) F.amount = fatValorTxt(); drawEntry(); setTimeout(() => $(`[data-input=fat-parc][data-id="${id}"]`)?.focus(), 50); break; }
