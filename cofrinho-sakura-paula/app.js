@@ -302,7 +302,7 @@ function renderHome() {
   ${(() => { const fp = S.entries.filter(e => e.payMethod === 'folha' && e.folhaStatus !== 'descontado'); return fp.length ? `<div class="card alert soft"><b>Convênio a descontar: ${money(fp.reduce((s, e) => s + e.amount, 0))}</b><span>${fp.length} compra${fp.length > 1 ? 's' : ''}. Marque no lançamento do próximo salário.</span></div>` : ''; })()}
   ${(() => { const ab = S.entries.filter(e => e.payMethod === 'credito' && e.cardStatus === 'aberta'), ate = addMes(today(), 1).slice(0, 7);
     const agora = ab.filter(e => e.date.slice(0, 7) < ate), fut = ab.filter(e => e.date.slice(0, 7) >= ate);
-    return ab.length ? `<div class="card alert soft"><b>Fatura em aberto: ${money(agora.reduce((s, e) => s + e.amount, 0))}</b><span>${fut.length ? `Mais ${money(fut.reduce((s, e) => s + e.amount, 0))} em ${fut.length} parcela${fut.length > 1 ? 's' : ''} nos próximos meses. ` : ''}Marque ao lançar o pagamento da fatura.</span></div>` : ''; })()}
+    return ab.length ? `<div class="card alert soft"><b>Fatura em aberto: ${money(agora.reduce((s, e) => s + restanteCompra(e), 0))}</b><span>${fut.length ? `Mais ${money(fut.reduce((s, e) => s + e.amount, 0))} em ${fut.length} parcela${fut.length > 1 ? 's' : ''} nos próximos meses. ` : ''}Marque ao lançar o pagamento da fatura.</span></div>` : ''; })()}
   ${driveCard(days)}
   ${!S.entries.length ? emptyState('Nenhum lançamento ainda. Toque no + para começar.') : ''}
   `;
@@ -314,7 +314,7 @@ function entryRow(e) {
   const nat = natDe(e), f = faltando(e).length, n = (e.attachments || []).length + (e.nfce ? 1 : 0);
   return `<button class="row" data-action="edit-entry" data-id="${e.id}">
     <span class="dir ${e.type}">${e.type === 'in' ? '▲' : '▼'}</span>
-    <span class="row-main"><b>${esc(tituloDe(e))}</b><small>${fmtDate(e.date)} · <span class="badge nat-${nat}">${NATUREZAS[nat].short}</span>${e.payMethod === 'credito' ? (ehParcelado(e) ? ` · <span class="badge">${e.parcelas}x</span>` : e.cardStatus === 'paga' ? ' · <span class="badge">fatura paga</span>' : ' · <span class="badge nat-revisar">na fatura</span>') : e.payMethod === 'folha' ? (e.folhaStatus === 'descontado' ? ' · <span class="badge">descontado</span>' : ' · <span class="badge nat-revisar">a descontar</span>') : e.payMethod ? ' · ' + esc(pagDe(e.payMethod)?.label || '') : ''}${e.eventId ? ' · ' + esc(S.events.find(v => v.id === e.eventId)?.name || '') : ''}</small></span>
+    <span class="row-main"><b>${esc(tituloDe(e))}</b><small>${fmtDate(e.date)} · <span class="badge nat-${nat}">${NATUREZAS[nat].short}</span>${e.payMethod === 'credito' ? (ehParcelado(e) ? ` · <span class="badge">${e.parcelas}x</span>` : e.cardStatus === 'paga' ? ' · <span class="badge">fatura paga</span>' : e.pagParc ? ` · <span class="badge nat-revisar">falta ${money(restanteCompra(e))}</span>` : ' · <span class="badge nat-revisar">na fatura</span>') : e.payMethod === 'folha' ? (e.folhaStatus === 'descontado' ? ' · <span class="badge">descontado</span>' : ' · <span class="badge nat-revisar">a descontar</span>') : e.payMethod ? ' · ' + esc(pagDe(e.payMethod)?.label || '') : ''}${e.eventId ? ' · ' + esc(S.events.find(v => v.id === e.eventId)?.name || '') : ''}</small></span>
     <span class="row-end"><b class="${e.type}">${e.type === 'in' ? '+' : '−'}${money(e.amount)}</b><small class="${f ? 'miss' : 'ok'}">${f ? 'falta comprovante' : e.semNota && !n ? 'sem nota' : '📎 ' + n}</small></span>
   </button>`;
 }
@@ -789,14 +789,18 @@ function drawEntry() {
   `);
 }
 
+// pagamento parcial: x.pagParc = { idDaFatura: centavos }
+const pagoParcial = (x, exceto) => Object.entries(x.pagParc || {}).reduce((s, [k, v]) => s + (k === exceto ? 0 : v), 0);
+const restanteCompra = (x, exceto) => Math.max(0, x.amount - pagoParcial(x, exceto));
 function faturaCandidates() {
-  return S.entries.filter(x => x.type === 'out' && x.payMethod === 'credito' && !ehParcelado(x) && (x.cardStatus !== 'paga' || (F.id && x.faturaId === F.id)))
+  return S.entries.filter(x => x.type === 'out' && x.payMethod === 'credito' && !ehParcelado(x) && (x.cardStatus !== 'paga' || (F.id && (x.faturaId === F.id || x.pagParc?.[F.id]))))
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 function initFatura() {
   if (!F || F.type !== 'out' || F.category !== 'fatura' || F.fatSel) return;
   const fim = F.date || today();
   F.fatSel = new Set(F.id ? S.entries.filter(x => x.faturaId === F.id).map(x => x.id) : faturaCandidates().filter(x => x.date.slice(0, 7) <= fim.slice(0, 7)).map(x => x.id));
+  F.fatParc = {}; if (F.id) for (const x of S.entries) if (x.pagParc?.[F.id]) F.fatParc[x.id] = x.pagParc[F.id];
   if (!F.id && !F.amount) F.amount = fatValorTxt();
 }
 function contaChipHTML() {
@@ -805,17 +809,54 @@ function contaChipHTML() {
   if (F.date && F.date < acc.startDate) return `<p class="hint info">Data antes de você informar o saldo da conta (${fmtDate(acc.startDate)}): não mexe no saldo atual.</p>`;
   return `<button class="chip fora-conta ${F.foraConta ? 'on' : ''}" data-action="fora-conta">${F.foraConta ? '✓ ' : ''}${isIn ? 'Já tinha entrado antes do saldo atual (não somar na conta)' : 'Pago antes do saldo atual (não descontar da conta)'}</button>`;
 }
-function fatValorTxt() { const v = S.entries.filter(x => F.fatSel?.has(x.id)).reduce((s, x) => s + x.amount, 0); return v ? (v / 100).toFixed(2).replace('.', ',') : ''; }
+function fatTotal() { return S.entries.filter(x => F.fatSel?.has(x.id)).reduce((s, x) => s + restanteCompra(x, F.id), 0) + Object.values(F.fatParc || {}).reduce((a, b) => a + b, 0); }
+// valor-alvo: a pessoa digita quanto vai pagar; as compras completam até esse valor e a que passar vira parcial
+function redesenharMantendo() { const sh = $('#sheet'), y = sh.scrollTop; drawEntry(); sh.scrollTop = y; }
+function fatAtualizar(mexerValor = true) {
+  if (mexerValor && !F.fatAlvo) { F.amount = fatValorTxt(); const ai = $('[data-input=f][data-k=amount]'); if (ai) ai.value = F.amount; }
+  const fs = $('#fat-sum'); if (fs) fs.innerHTML = faturaSumHTML();
+}
+function fatMarcar(id, marcar) {
+  const x = S.entries.find(e => e.id === id); if (!x) return;
+  delete F.fatParc[id]; F.fatSel.delete(id);
+  if (!marcar) return;
+  const rest = restanteCompra(x, F.id);
+  if (!F.fatAlvo) { F.fatSel.add(id); return; }
+  const cabe = F.fatAlvo - fatTotal();
+  if (cabe <= 0) { toast(`Já completou os ${money(F.fatAlvo)}. Aumente o valor para incluir mais.`); return 'cheio'; }
+  if (rest <= cabe) F.fatSel.add(id);
+  else { F.fatParc[id] = cabe; toast(`${tituloDe(x)}: ficou parcial, paga ${money(cabe)} e falta ${money(rest - cabe)}`, 3500); }
+}
+function fatSugerir() {
+  const alvo = F.fatAlvo; if (!alvo) return toast('Digite primeiro quanto vai pagar no campo Valor.');
+  const c = faturaCandidates().map(x => ({ id: x.id, v: restanteCompra(x, F.id) })).filter(x => x.v > 0);
+  F.fatSel = new Set(); F.fatParc = {};
+  // 1) tenta uma combinação que dê exatamente o valor (prefere as compras mais antigas)
+  if (alvo <= 2000000 && c.length <= 200) {
+    const de = new Int32Array(alvo + 1).fill(-1); de[0] = c.length;
+    for (let i = 0; i < c.length; i++) for (let t = alvo; t >= c[i].v; t--) if (de[t] === -1 && de[t - c[i].v] !== -1 && de[t - c[i].v] !== i) { if (de[t - c[i].v] === c.length || de[t - c[i].v] < i) de[t] = i; }
+    if (de[alvo] !== -1) { let t = alvo; while (t > 0) { const i = de[t]; F.fatSel.add(c[i].id); t -= c[i].v; } toast(`Achei compras que somam exatamente ${money(alvo)} ✓`); return; }
+  }
+  // 2) senão, quita das mais antigas e a última fica parcial
+  let resta = alvo;
+  for (const x of c) { if (resta <= 0) break; if (x.v <= resta) { F.fatSel.add(x.id); resta -= x.v; } else { F.fatParc[x.id] = resta; resta = 0; } }
+  toast(resta > 0 ? `Todas as compras somam menos que ${money(alvo)}.` : 'Nenhuma combinação exata: quitei as mais antigas e a última ficou parcial.', 4000);
+}
+function fatValorTxt() { const v = fatTotal(); return v ? (v / 100).toFixed(2).replace('.', ',') : ''; }
 function faturaSumHTML() {
-  const sel = S.entries.filter(x => F.fatSel?.has(x.id)).reduce((s, x) => s + x.amount, 0);
+  const sel = fatTotal();
   const v = parseMoney(F.amount) || 0, dif = v - sel;
+  if (F.fatAlvo) return `<div class="folha-sum"><span>Marcado: <b>${money(sel)}</b> de ${money(F.fatAlvo)}</span><span>${dif === 0 ? 'Fecha certinho ✓' : dif > 0 ? `Faltam ${money(dif)}: marque mais compras ou toque em Sugerir` : `Passou ${money(-dif)} do valor`}</span>
+    <div class="chips wrap"><button class="chip on" data-action="fat-sugerir">✨ Sugerir compras para ${money(F.fatAlvo)}</button><button class="chip" data-action="fat-alvo-off">Usar a soma das marcadas</button></div></div>`;
   return `<div class="folha-sum"><span>Compras marcadas: <b>${money(sel)}</b></span>${v ? `<span>${dif === 0 ? 'Bate certinho com a fatura ✓' : dif > 0 ? `Fatura veio ${money(dif)} a mais (juros, anuidade ou compra não lançada)` : `Fatura veio ${money(-dif)} a menos (estorno ou compra que fica para a próxima)`}</span>` : ''}</div>`;
 }
 function faturaBlock() {
   const c = faturaCandidates();
   return `<div class="slot folha"><div class="slot-head"><b>Compras desta fatura</b></div>
-    <p class="muted small">Marque o que está nesta fatura. Elas passam para “fatura paga”.</p>
-    ${c.length ? c.map(x => `<label class="check-row row"><input type="checkbox" data-input="fat-pick" data-id="${x.id}" ${F.fatSel?.has(x.id) ? 'checked' : ''}><span class="row-main"><b>${esc(tituloDe(x))}</b><small>${fmtDate(x.date)} · ${esc(categoriaDe(x.category)?.label || '')}</small></span><b>${money(x.amount)}</b></label>`).join('') : '<p class="muted small">Nenhuma compra no crédito em aberto.</p>'}
+    <p class="muted small">Marque o que está nesta fatura. Ou digite no Valor quanto vai pagar: o app completa com as compras e a que passar fica parcial.</p>
+    ${c.length ? c.map(x => { const rest = restanteCompra(x, F.id), par = F.fatParc?.[x.id];
+      return `<div class="fat-row"><label class="check-row row"><input type="checkbox" data-input="fat-pick" data-id="${x.id}" ${F.fatSel?.has(x.id) || x.id in (F.fatParc || {}) ? 'checked' : ''}><span class="row-main"><b>${esc(tituloDe(x))}</b><small>${fmtDate(x.date)} · ${esc(categoriaDe(x.category)?.label || '')}${rest < x.amount ? ` · já pago ${money(x.amount - rest)}` : ''}</small></span><b>${money(rest)}</b></label>
+      <div class="fat-parc">${par != null ? `<label>Pagou só <input inputmode="decimal" placeholder="0,00" value="${par ? (par / 100).toFixed(2).replace('.', ',') : ''}" data-input="fat-parc" data-id="${x.id}"></label><small class="muted" data-falta="${x.id}">${par ? `fica faltando ${money(Math.max(0, rest - par))}` : ''}</small><button class="link" data-action="fat-parc" data-id="${x.id}">cancelar</button>` : `<button class="link" data-action="fat-parc" data-id="${x.id}">½ pagar só uma parte</button>`}</div></div>`; }).join('') : '<p class="muted small">Nenhuma compra no crédito em aberto.</p>'}
     <div id="fat-sum">${faturaSumHTML()}</div></div>`;
 }
 const addMes = (ds, n) => { const [y, m, d] = ds.split('-').map(Number); const dt = new Date(y, m - 1 + n, 1); const last = new Date(dt.getFullYear(), dt.getMonth() + 1, 0).getDate(); return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(Math.min(d, last))}`; };
@@ -835,10 +876,13 @@ async function applyCredito(rec) {
   }
   // fatura
   const isFat = rec.type === 'out' && rec.category === 'fatura';
-  for (const x of S.entries.filter(x => x.type === 'out' && x.payMethod === 'credito')) {
-    const want = isFat && F.fatSel?.has(x.id);
-    if (want && x.faturaId !== rec.id) { x.faturaId = rec.id; x.cardStatus = 'paga'; x.updatedAt = Date.now(); await dbPut('entries', x); }
-    else if (!want && x.faturaId === rec.id) { x.faturaId = null; x.cardStatus = 'aberta'; x.updatedAt = Date.now(); await dbPut('entries', x); }
+  for (const x of S.entries.filter(x => x.type === 'out' && x.payMethod === 'credito' && !ehParcelado(x))) {
+    const total = isFat && F.fatSel?.has(x.id), parc = isFat && !total ? (F.fatParc?.[x.id] || 0) : 0;
+    if (!total && !parc && x.faturaId !== rec.id && !x.pagParc?.[rec.id]) continue;
+    const pp = { ...(x.pagParc || {}) }; delete pp[rec.id]; if (parc) pp[rec.id] = parc;
+    let fat = x.faturaId; if (total) fat = rec.id; else if (fat === rec.id) fat = null;
+    const quitada = !!fat || x.amount - Object.values(pp).reduce((a, b) => a + b, 0) <= 0;
+    x.pagParc = Object.keys(pp).length ? pp : undefined; x.faturaId = fat; x.cardStatus = quitada ? 'paga' : 'aberta'; x.updatedAt = Date.now(); await dbPut('entries', x);
   }
 }
 function folhaCandidates() {
@@ -924,7 +968,7 @@ async function deleteEntry() {
   if (!confirm(ehParcelado(e) ? 'Excluir esta compra, os comprovantes e TODAS as parcelas dela? Não dá para desfazer.' : 'Excluir este lançamento e os comprovantes dele? Não dá para desfazer.')) return;
   for (const a of e.attachments || []) await deleteFile(a.id);
   for (const x of S.entries.filter(x => x.paidBy === e.id)) { x.paidBy = null; x.paidDate = null; x.folhaStatus = 'pendente'; x.updatedAt = Date.now(); await dbPut('entries', x); }
-  for (const x of S.entries.filter(x => x.faturaId === e.id)) { x.faturaId = null; x.cardStatus = 'aberta'; x.updatedAt = Date.now(); await dbPut('entries', x); }
+  for (const x of S.entries.filter(x => x.faturaId === e.id || x.pagParc?.[e.id])) { if (x.faturaId === e.id) x.faturaId = null; if (x.pagParc) { delete x.pagParc[e.id]; if (!Object.keys(x.pagParc).length) delete x.pagParc; } x.cardStatus = x.faturaId || restanteCompra(x) <= 0 ? 'paga' : 'aberta'; x.updatedAt = Date.now(); await dbPut('entries', x); }
   for (const x of S.entries.filter(x => x.parentId === e.id)) await dbDel('entries', x.id);
   await dbDel('entries', e.id); await loadAll(); markDirty(); closeSheet(); rerender(); toast('Excluído.');
 }
@@ -1276,10 +1320,11 @@ function cleanRec(store, r) {
     r.payMethod = pagDe(r.payMethod) ? r.payMethod : null;
     if (r.payMethod === 'credito') {
       r.cardStatus = ['aberta', 'paga', 'parcelado'].includes(r.cardStatus) ? r.cardStatus : 'aberta';
-      r.faturaId = okId(r.faturaId) ? r.faturaId : null; r.parentId = okId(r.parentId) ? r.parentId : undefined;
+      r.faturaId = okId(r.faturaId) ? r.faturaId : null;
+      { const pp = {}; if (r.pagParc && typeof r.pagParc === 'object') for (const [k, v] of Object.entries(r.pagParc).slice(0, 24)) if (okId(k) && Number.isFinite(v) && v > 0) pp[k] = Math.round(v); r.pagParc = Object.keys(pp).length ? pp : undefined; } r.parentId = okId(r.parentId) ? r.parentId : undefined;
       r.parcelas = Math.min(24, Math.max(1, parseInt(r.parcelas) || 1)); r.parcelasPagas = Math.min(r.parcelas - 1, Math.max(0, parseInt(r.parcelasPagas) || 0));
       r.parcelaN = parseInt(r.parcelaN) || undefined; r.parcelaDe = parseInt(r.parcelaDe) || undefined;
-    } else { delete r.cardStatus; delete r.faturaId; delete r.parentId; delete r.parcelas; delete r.parcelasPagas; delete r.parcelaN; delete r.parcelaDe; }
+    } else { delete r.cardStatus; delete r.faturaId; delete r.pagParc; delete r.parentId; delete r.parcelas; delete r.parcelasPagas; delete r.parcelaN; delete r.parcelaDe; }
     r.folhaStatus = r.payMethod === 'folha' ? (r.folhaStatus === 'descontado' ? 'descontado' : 'pendente') : undefined;
     r.paidBy = r.payMethod === 'folha' && okId(r.paidBy) ? r.paidBy : null;
     r.paidDate = r.payMethod === 'folha' && okDate(r.paidDate) ? r.paidDate : null;
@@ -1644,6 +1689,9 @@ document.addEventListener('click', async ev => {
     case 'share-tipo': if (S.share) { S.share.tipo = d.k; d.k === 'in' ? fimShare() : perguntaShare(); } break;
     case 'share-slot': if (S.share) { S.share.files[S.share.i].slot = d.k; S.share.i++; S.share.i >= S.share.files.length ? fimShare() : perguntaShare(); } break;
     case 'share-cancel': if (S.share) { S.share.files.forEach(f => URL.revokeObjectURL(f.url)); S.share = null; } closeSheet(); toast('Arquivo descartado.'); break;
+    case 'fat-sugerir': { fatSugerir(); redesenharMantendo(); break; }
+    case 'fat-alvo-off': { F.fatAlvo = null; fatAtualizar(); drawEntry(); break; }
+    case 'fat-parc': { const id = d.id; if (id in F.fatParc) delete F.fatParc[id]; else { F.fatParc[id] = 0; F.fatSel.delete(id); } if (!F.fatAlvo) F.amount = fatValorTxt(); drawEntry(); setTimeout(() => $(`[data-input=fat-parc][data-id="${id}"]`)?.focus(), 50); break; }
     case 'fora-conta': F.foraConta = !F.foraConta; drawEntry(); break;
     case 'sem-nota': F.semNota = !F.semNota; drawEntry(); break;
     case 'close-sheet': closeSheet(); break;
@@ -1712,7 +1760,7 @@ document.addEventListener('keydown', ev => {
 });
 document.addEventListener('input', ev => {
   const el = ev.target, k = el.dataset.input; if (!k) return;
-  if (k === 'f') { F[el.dataset.k] = el.value; if (el.dataset.k === 'amount' && $('#folha-sum')) $('#folha-sum').innerHTML = folhaSumHTML(); if (el.dataset.k === 'amount' && $('#fat-sum')) $('#fat-sum').innerHTML = faturaSumHTML(); if (el.dataset.k === 'parcelas') { if (+F.jaPagas >= +F.parcelas) F.jaPagas = '0'; drawEntry(); } }
+  if (k === 'f') { F[el.dataset.k] = el.value; if (el.dataset.k === 'amount' && $('#folha-sum')) $('#folha-sum').innerHTML = folhaSumHTML(); if (el.dataset.k === 'amount' && F.category === 'fatura' && F.type === 'out') { const v = parseMoney(el.value); F.fatAlvo = el.value && !isNaN(v) && v > 0 ? v : null; fatAtualizar(false); } if (el.dataset.k === 'parcelas') { if (+F.jaPagas >= +F.parcelas) F.jaPagas = '0'; drawEntry(); } }
   if (k === 'search') { S.q = el.value; clearTimeout(S._qt); S._qt = setTimeout(() => { const pos = el.selectionStart; rerender(); const s = $('.search'); if (s) { s.focus(); s.setSelectionRange(pos, pos); } }, 250); }
 
 });
@@ -1733,7 +1781,8 @@ document.addEventListener('change', async ev => {
     F.kind === 'doc' ? drawDoc() : drawEntry();
   }
   if (k === 'import-backup' && el.files[0]) importBackup(el.files[0]);
-  if (k === 'fat-pick') { el.checked ? F.fatSel.add(el.dataset.id) : F.fatSel.delete(el.dataset.id); F.amount = fatValorTxt(); const ai = $('[data-input=f][data-k=amount]'); if (ai) ai.value = F.amount; const fs = $('#fat-sum'); if (fs) fs.innerHTML = faturaSumHTML(); }
+  if (k === 'fat-parc') { const x = S.entries.find(e => e.id === el.dataset.id); let v = parseMoney(el.value); v = isNaN(v) ? 0 : Math.min(v, restanteCompra(x, F.id)); F.fatParc[x.id] = v; const fl = $(`[data-falta="${x.id}"]`); if (fl) fl.textContent = v ? `fica faltando ${money(restanteCompra(x, F.id) - v)}` : ''; fatAtualizar(); }
+  if (k === 'fat-pick') { const r = fatMarcar(el.dataset.id, el.checked); if (F.fatAlvo || r) { redesenharMantendo(); } else fatAtualizar(); }
   if (k === 'folha-pick') { el.checked ? F.folhaSel.add(el.dataset.id) : F.folhaSel.delete(el.dataset.id); const fs = $('#folha-sum'); if (fs) fs.innerHTML = folhaSumHTML(); }
   if (k === 'disc') { el.checked ? F.sel.add(el.dataset.id) : F.sel.delete(el.dataset.id); }
 });
