@@ -377,3 +377,7 @@ a.card,a.card *{text-decoration:none;color:inherit}
 .acc-check .chips{margin-top:2px}
 .chip.sem-nota{margin:6px 0 2px}
 .chip.fora-conta{margin:10px 0 0;white-space:normal;text-align:left}
+.share-prev{display:block;max-width:100%;max-height:38vh;margin:4px auto 12px;border-radius:12px;object-fit:contain}
+.share-prev.pdf{padding:24px;text-align:center;border:1px dashed currentColor;opacity:.8}
+.share-opts{display:flex;flex-direction:column;gap:10px;margin:12px 0}
+.center{text-align:center}

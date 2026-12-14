@@ -1564,9 +1564,38 @@ async function checkShareInbox() {
   const pending = [];
   for (const k of keys) { const r = await c.match(k); const blob = await r.blob(); if (blob.size > 15 * 1048576 || !/^(image\/|application\/pdf)/.test(blob.type)) { await c.delete(k); continue; } const name = decodeURIComponent(r.headers.get('X-Name') || 'comprovante'); pending.push({ blob, name }); await c.delete(k); }
   if (!pending.length) return;
-  F = newEntryState(); F.kind = 'entry';
-  for (const p of pending) { const b = await compressImage(p.blob); F.pending.push({ tmp: uid(), slot: 'comprovante', blob: b, name: p.name, url: URL.createObjectURL(b) }); }
-  drawEntry(); toast('Comprovante recebido. Preencha o lançamento.');
+  const files = [];
+  for (const p of pending) { const b = await compressImage(p.blob); files.push({ tmp: uid(), blob: b, name: p.name, url: URL.createObjectURL(b), slot: null }); }
+  S.share = { files, tipo: null, i: 0 }; perguntaShare();
+}
+function sharePreview(f) {
+  return f.blob.type.startsWith('image/') ? `<img class="share-prev" src="${f.url}" alt="">` : `<div class="share-prev pdf">📄 ${esc(f.name)}</div>`;
+}
+function perguntaShare() {
+  const sh = S.share; if (!sh) return;
+  if (!sh.tipo) return openSheet(`
+    <div class="sheet-head"><button class="icon-btn" data-action="share-cancel">✕</button><h2>Arquivo recebido</h2><span></span></div>
+    ${sharePreview(sh.files[0])}${sh.files.length > 1 ? `<p class="muted small center">+${sh.files.length - 1} arquivo(s)</p>` : ''}
+    <p class="center"><b>Isso é de dinheiro que…</b></p>
+    <div class="share-opts">
+      <button class="btn primary" data-action="share-tipo" data-k="out">▼ Saiu (pagamento / compra)</button>
+      <button class="btn" data-action="share-tipo" data-k="in">▲ Entrou (recebimento)</button>
+    </div>`);
+  const f = sh.files[sh.i];
+  openSheet(`
+    <div class="sheet-head"><button class="icon-btn" data-action="share-cancel">✕</button><h2>Que arquivo é esse?</h2><span>${sh.files.length > 1 ? `${sh.i + 1}/${sh.files.length}` : ''}</span></div>
+    ${sharePreview(f)}
+    <div class="share-opts">
+      <button class="btn primary" data-action="share-slot" data-k="nota">🧾 Cupom fiscal / nota fiscal</button>
+      <button class="btn" data-action="share-slot" data-k="pagamento">💳 Comprovante de pagamento (Pix, boleto, débito…)</button>
+    </div>
+    <p class="hint info">Cupom ou nota mostra o que foi comprado. O comprovante de pagamento mostra que o dinheiro saiu.</p>`);
+}
+function fimShare() {
+  const sh = S.share; S.share = null; closeSheet();
+  F = newEntryState({ type: sh.tipo }); F.kind = 'entry';
+  for (const f of sh.files) F.pending.push({ tmp: f.tmp, slot: sh.tipo === 'in' ? 'comprovante' : f.slot, blob: f.blob, name: f.name, url: f.url });
+  drawEntry(); toast('Arquivo anexado. Agora preencha o lançamento.');
 }
 
 /* ---------- Eventos de interface ---------- */
@@ -1585,6 +1614,9 @@ document.addEventListener('click', async ev => {
     case 'go-config': location.hash = 'config'; break;
     case 'new-entry': openEntry(null, { date: d.date || today(), eventId: d.event || '' }); break;
     case 'edit-entry': openEntry(d.id); break;
+    case 'share-tipo': if (S.share) { S.share.tipo = d.k; d.k === 'in' ? fimShare() : perguntaShare(); } break;
+    case 'share-slot': if (S.share) { S.share.files[S.share.i].slot = d.k; S.share.i++; S.share.i >= S.share.files.length ? fimShare() : perguntaShare(); } break;
+    case 'share-cancel': if (S.share) { S.share.files.forEach(f => URL.revokeObjectURL(f.url)); S.share = null; } closeSheet(); toast('Arquivo descartado.'); break;
     case 'fora-conta': F.foraConta = !F.foraConta; drawEntry(); break;
     case 'sem-nota': F.semNota = !F.semNota; drawEntry(); break;
     case 'close-sheet': closeSheet(); break;
