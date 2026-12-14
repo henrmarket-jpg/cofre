@@ -359,3 +359,4 @@ a.card,a.card *{text-decoration:none;color:inherit}
 .dia-head2{display:flex;justify-content:space-between;align-items:center;margin:14px 0 6px}.dia-head2 h3{margin:0;font-size:1rem}
 .ag-item{display:flex;align-items:center;gap:10px}.ag-item .row-main{cursor:pointer}
 .ag-item.done b{text-decoration:line-through;opacity:.6}
+.tag-quem{display:inline-block;font-size:.68rem;font-weight:800;padding:1px 7px;border-radius:99px;vertical-align:middle;margin-left:4px}.tag-quem.q-h{background:rgba(59,130,246,.18);color:#3b82f6}.tag-quem.q-p{background:rgba(255,95,143,.2);color:#e0467a}
