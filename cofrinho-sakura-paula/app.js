@@ -243,7 +243,7 @@ function faltando(e) {
   const slots = (e.attachments || []).map(a => a.slot);
   if (e.type === 'in') return slots.includes('comprovante') ? [] : ['comprovante'];
   const f = [], cat = categoriaDe(e.category);
-  if (!cat?.noNota && !slots.includes('nota') && !e.nfce) f.push('nota');
+  if (!cat?.noNota && !slots.includes('nota') && !e.nfce && !e.semNota) f.push('nota');
   const needPay = !e.payMethod || ['pix', 'debito', 'boleto', 'outro'].includes(e.payMethod);
   if (needPay && !slots.includes('pagamento')) f.push('pagamento');
   return f;
@@ -311,7 +311,7 @@ function entryRow(e) {
   return `<button class="row" data-action="edit-entry" data-id="${e.id}">
     <span class="dir ${e.type}">${e.type === 'in' ? '▲' : '▼'}</span>
     <span class="row-main"><b>${esc(tituloDe(e))}</b><small>${fmtDate(e.date)} · <span class="badge nat-${nat}">${NATUREZAS[nat].short}</span>${e.payMethod === 'credito' ? (ehParcelado(e) ? ` · <span class="badge">${e.parcelas}x</span>` : e.cardStatus === 'paga' ? ' · <span class="badge">fatura paga</span>' : ' · <span class="badge nat-revisar">na fatura</span>') : e.payMethod === 'folha' ? (e.folhaStatus === 'descontado' ? ' · <span class="badge">descontado</span>' : ' · <span class="badge nat-revisar">a descontar</span>') : e.payMethod ? ' · ' + esc(pagDe(e.payMethod)?.label || '') : ''}${e.eventId ? ' · ' + esc(S.events.find(v => v.id === e.eventId)?.name || '') : ''}</small></span>
-    <span class="row-end"><b class="${e.type}">${e.type === 'in' ? '+' : '−'}${money(e.amount)}</b><small class="${f ? 'miss' : 'ok'}">${f ? 'falta comprovante' : '📎 ' + n}</small></span>
+    <span class="row-end"><b class="${e.type}">${e.type === 'in' ? '+' : '−'}${money(e.amount)}</b><small class="${f ? 'miss' : 'ok'}">${f ? 'falta comprovante' : e.semNota && !n ? 'sem nota' : '📎 ' + n}</small></span>
   </button>`;
 }
 
@@ -686,7 +686,7 @@ function closeSheet() { $('#sheet').classList.remove('open'); document.body.clas
 let F = null; // estado do formulário aberto
 
 function newEntryState(over = {}) {
-  return { id: null, type: 'in', amount: '', date: today(), origin: '', category: '', motivo: '', paraQue: '', eventId: '', nfce: null, payMethod: '', attachments: [], pending: [], removed: [], folhaSel: null, novos: [], parcelas: '1', jaPagas: '0', fatSel: null, ...over };
+  return { id: null, type: 'in', amount: '', date: today(), origin: '', category: '', motivo: '', paraQue: '', eventId: '', nfce: null, semNota: false, payMethod: '', attachments: [], pending: [], removed: [], folhaSel: null, novos: [], parcelas: '1', jaPagas: '0', fatSel: null, ...over };
 }
 function openEntry(id, preset = {}) {
   if (id) {
@@ -770,6 +770,8 @@ function drawEntry() {
   <h3 class="section">Comprovantes</h3>
   ${isIn ? slotHTML('comprovante', 'Comprovante do recebimento') : `
     ${slotHTML('nota', 'Nota fiscal / cupom', `<button class="btn small ghost" data-action="scan-qr">▦ QR do cupom</button>`)}
+    ${!F.nfce && !slotFiles('nota').length && !categoriaDe(F.category)?.noNota ? `<button class="chip sem-nota ${F.semNota ? 'on' : ''}" data-action="sem-nota">${F.semNota ? '✓ ' : ''}Não tenho a nota (perdi / não peguei)</button>
+      ${F.semNota ? `<p class="hint ${categoriaDe(F.category)?.cpf ? 'warn' : 'info'}">${categoriaDe(F.category)?.cpf ? 'Sem nota ou recibo com CPF, essa despesa não pode ser deduzida no Imposto de Renda. Se puder, peça a 2ª via ao médico, clínica ou escola.' : 'Ok, sai da lista de pendentes e fica marcado como "sem nota". Se achar a nota depois, é só anexar.'}</p>` : ''}` : ''}
     ${F.nfce ? `<div class="nfce"><b>Nota eletrônica registrada</b><small>Chave ${esc(F.nfce.chave || '')}</small>${F.nfce.url ? `<a href="${esc(F.nfce.url)}" target="_blank" rel="noopener">Consultar na Sefaz</a>` : ''}<button class="link" data-action="rm-nfce">remover</button></div>` : ''}
     ${F.payMethod === 'folha' ? '' : slotHTML('pagamento', ['credito', 'dinheiro'].includes(F.payMethod) ? 'Comprovante do pagamento (opcional)' : 'Comprovante do pagamento')}
   `}
@@ -883,6 +885,7 @@ async function saveEntry() {
     origin: F.type === 'in' ? F.origin : null, category: F.type === 'out' ? F.category : null,
     motivo: F.motivo.trim(), paraQue: F.paraQue.trim(), eventId: F.eventId || null,
     nfce: F.type === 'out' ? F.nfce : null, attachments: atts,
+    semNota: F.type === 'out' && !!F.semNota && !F.nfce && !atts.some(a => a.slot === 'nota'),
     payMethod: F.type === 'out' ? (F.payMethod || null) : null,
     discardAfter: descarteDe(F.date), createdAt: old?.createdAt || Date.now(), updatedAt: Date.now(),
   };
@@ -1149,6 +1152,8 @@ async function printFull() {
   if (rev.length) att.push(`<b>${rev.length} entrada(s) para revisar</b>, somando ${money(rev.reduce((s, e) => s + e.amount, 0))}: ${rev.map(e => `${fmtDate(e.date)} ${esc(tituloDe(e))} (${money(e.amount)})`).join('; ')}.`);
   const sem = list.filter(e => faltando(e).length);
   if (sem.length) att.push(`<b>${sem.length} lançamento(s) sem comprovante completo</b>: ${sem.slice(0, 40).map(e => `${fmtDate(e.date)} ${esc(tituloDe(e))}`).join('; ')}${sem.length > 40 ? '…' : ''}.`);
+  const semN = list.filter(e => e.semNota);
+  if (semN.length) att.push(`<b>${semN.length} compra(s) registrada(s) sem nota fiscal</b> (nota não guardada na época), somando ${money(semN.reduce((s, e) => s + e.amount, 0))}: ${semN.slice(0, 40).map(e => `${fmtDate(e.date)} ${esc(tituloDe(e))}`).join('; ')}${semN.length > 40 ? '…' : ''}.`);
   if (list.some(e => e.origin === 'pensao') && !S.docs.some(d => d.category === 'pensao' && (d.attachments || []).length)) att.push('<b>Há pensão alimentícia lançada, mas nenhum documento da pensão</b> (decisão ou acordo) foi guardado no app.');
   const over = months.filter(m => resumo(list.filter(e => monthKey(e.date) === m)).trib > LIMITE_IR_MES);
   if (over.length) att.push(`<b>Renda tributável acima de ${money(LIMITE_IR_MES)}</b> em: ${over.map(m => MESES[+m.slice(5) - 1] + '/' + m.slice(0, 4)).join(', ')}.`);
@@ -1263,6 +1268,7 @@ function cleanRec(store, r) {
     r.folhaStatus = r.payMethod === 'folha' ? (r.folhaStatus === 'descontado' ? 'descontado' : 'pendente') : undefined;
     r.paidBy = r.payMethod === 'folha' && okId(r.paidBy) ? r.paidBy : null;
     r.paidDate = r.payMethod === 'folha' && okDate(r.paidDate) ? r.paidDate : null;
+    r.semNota = r.semNota === true;
     r.nfce = r.nfce ? { chave: String(r.nfce.chave || '').replace(/\D/g, '').slice(0, 44), url: /^https?:\/\//i.test(r.nfce.url || '') ? String(r.nfce.url).slice(0, 500) : '' } : null;
   } else {
     if (r.date && !okDate(r.date)) r.date = '';
@@ -1568,6 +1574,7 @@ document.addEventListener('click', async ev => {
     case 'go-config': location.hash = 'config'; break;
     case 'new-entry': openEntry(null, { date: d.date || today(), eventId: d.event || '' }); break;
     case 'edit-entry': openEntry(d.id); break;
+    case 'sem-nota': F.semNota = !F.semNota; drawEntry(); break;
     case 'close-sheet': closeSheet(); break;
     case 'f-type': {
       F.type = d.t;

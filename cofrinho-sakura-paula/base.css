@@ -375,3 +375,4 @@ a.card,a.card *{text-decoration:none;color:inherit}
 .doc-thumbs.edit div{position:relative}.doc-thumbs.edit .x-inline{position:absolute;top:0;right:0;background:rgba(0,0,0,.5);color:#fff;border-radius:50%}
 .acc-check{display:flex;flex-direction:column;gap:8px;border:1px solid var(--accent,currentColor)}
 .acc-check .chips{margin-top:2px}
+.chip.sem-nota{margin:6px 0 2px}
