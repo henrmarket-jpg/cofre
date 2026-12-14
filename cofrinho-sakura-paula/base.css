@@ -346,3 +346,16 @@ a.card,a.card *{text-decoration:none;color:inherit}
 @keyframes pulso2{from{transform:scale(.6);opacity:.9}to{transform:scale(2.4);opacity:0}}
 .mapa-cred{position:absolute;right:6px;bottom:4px;font-size:.6rem;background:rgba(255,255,255,.8);color:#333;padding:1px 5px;border-radius:6px;text-decoration:none}
 .lembrar{display:flex;align-items:center;gap:8px;margin:12px 0 4px;font-size:.92rem;cursor:pointer}.lembrar input{width:20px;height:20px;accent-color:var(--primary)}
+/* Calendário do casal */
+.cal-casal{padding:10px 8px}
+.cc-sem,.cc-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.cc-sem span{text-align:center;font-size:.72rem;opacity:.6;font-weight:700}
+.cc{aspect-ratio:1/1.1;border:1px solid var(--line);background:var(--surface);border-radius:12px;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;padding:4px 1px;color:inherit;cursor:pointer;min-width:0;font:inherit}
+.cc.vazio{border:0;background:none;cursor:default}
+.cc b{font-size:.85rem}.cc-ic{font-size:.7rem;line-height:1.1;letter-spacing:-1px;margin-top:2px;overflow:hidden;max-width:100%;white-space:nowrap}
+.cc.hoje{border:2px solid var(--primary)}.cc.sel{background:var(--primary);color:var(--primary-ink)}
+.cc.atraso b{color:#e5484d}.cc.sel.atraso b{color:inherit}
+.cc-leg{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:.72rem;opacity:.75;margin-top:10px;justify-content:center}
+.dia-head2{display:flex;justify-content:space-between;align-items:center;margin:14px 0 6px}.dia-head2 h3{margin:0;font-size:1rem}
+.ag-item{display:flex;align-items:center;gap:10px}.ag-item .row-main{cursor:pointer}
+.ag-item.done b{text-decoration:line-through;opacity:.6}
