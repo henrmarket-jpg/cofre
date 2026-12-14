@@ -376,3 +376,4 @@ a.card,a.card *{text-decoration:none;color:inherit}
 .acc-check{display:flex;flex-direction:column;gap:8px;border:1px solid var(--accent,currentColor)}
 .acc-check .chips{margin-top:2px}
 .chip.sem-nota{margin:6px 0 2px}
+.chip.fora-conta{margin:10px 0 0;white-space:normal;text-align:left}
