@@ -2114,7 +2114,8 @@ async function decifrar(s) {
 }
 async function decifrarTudo() {
   for (const m of P.chat) if (m.enc && !(m.id in P.plain)) P.plain[m.id] = await decifrar(m.enc);
-  for (const u of P.util) if (u.enc && !(u.id in P.plain)) { const t = await decifrar(u.enc); try { P.plain[u.id] = t ? JSON.parse(t) : null; } catch { P.plain[u.id] = null; } }
+  P.plainEnc = P.plainEnc || {};
+  for (const u of P.util) if (u.enc && P.plainEnc[u.id] !== u.enc) { P.plainEnc[u.id] = u.enc; const t = await decifrar(u.enc); try { P.plain[u.id] = t ? JSON.parse(t) : null; } catch { P.plain[u.id] = null; } }
 }
 const cifraPronta = () => !!(P.priv && P.perfil.find(p => p.id === OUTRO())?.pub);
 function avisoCifra() {
@@ -3116,3 +3117,139 @@ portalInput = async function (k, el) {
   }
   return _portalInput5(k, el);
 };
+
+
+/* =====================================================================
+   PORTAL — parte 5: Utilidades reorganizadas (Documentos, Senhas, Wi-Fi, Assinaturas)
+   ===================================================================== */
+UTIL_TIPOS.senha = ['🔑', 'Senha'];
+const UTIL_MENU = [
+  ['doc', '🪪', 'Meus documentos', 'RG, CNH, CPF, cartões, seguros — com foto'],
+  ['senha', '🔑', 'Senhas', 'Sites e aplicativos'],
+  ['wifi', '📶', 'Wi-Fi', 'Redes e senhas'],
+  ['assin', '🔁', 'Assinaturas', 'Netflix, Spotify, quanto custa'],
+];
+const DONOS = { ambos: '👫 Dos dois', Henrique: 'Henrique', Paula: 'Paula' };
+P.utilTipo = null; P.utilBusca = '';
+
+renderUtil = function () {
+  const g = portalGate(); if (g) return `<h2 class="title">Utilidades</h2>${g}`;
+  const t = P.utilTipo;
+  if (!t) {
+    const conta = k => P.util.filter(u => u.tipo === k).length;
+    return `
+    <h2 class="title">Utilidades</h2>
+    ${avisoCifra()}
+    <div class="util-menu">${UTIL_MENU.map(([k, ic, nome, sub]) => `<button class="util-btn" data-action="util-tab" data-k="${k}"><i>${ic}</i><span><b>${nome}</b><small>${sub}</small></span><em>${conta(k) || ''}</em></button>`).join('')}</div>
+    <a class="util-btn emerg-link" href="#emergencia"><i>🚑</i><span><b>Emergência</b><small>Alergias, tipo sanguíneo, contatos</small></span></a>
+    <p class="muted small center">🔒 Documentos, senhas e Wi-Fi são trancados no celular antes de ir para a internet: só vocês dois conseguem abrir.</p>`;
+  }
+  const [, ic, nome] = UTIL_MENU.find(m => m[0] === t);
+  const q = P.utilBusca.trim().toLowerCase();
+  const nomeDe = u => (t === 'assin' ? u.nome : (P.plain[u.id]?.nome || P.plain[u.id]?.servico || P.plain[u.id]?.rede || '')) || '';
+  let itens = P.util.filter(u => u.tipo === t).sort((a, b) => nomeDe(a).localeCompare(nomeDe(b)));
+  if (q) itens = itens.filter(u => (nomeDe(u) + ' ' + (P.plain[u.id]?.usuario || '') + ' ' + (P.plain[u.id]?.dono || '')).toLowerCase().includes(q));
+  const totalAss = P.util.filter(u => u.tipo === 'assin').reduce((s, u) => s + (u.valor || 0), 0);
+  const secreto = t !== 'assin';
+  const linha = u => {
+    const s = P.plain[u.id] || {}, vendo = P.vendo === u.id;
+    if (t === 'wifi') return `<div class="card util-item"><div class="ui-top"><b>📶 ${esc(s.rede || '🔒')}</b><button class="x-inline" data-action="util-edit" data-id="${u.id}" aria-label="Editar">✎</button></div>
+      ${s.local ? `<small class="muted">${esc(s.local)}</small>` : ''}
+      <div class="ui-campo"><small>Senha</small><code data-action="util-ver" data-id="${u.id}">${vendo ? esc(s.senha || '') : '••••••••'}</code><button class="btn small ghost" data-action="util-copiar" data-id="${u.id}" data-c="senha">Copiar</button></div></div>`;
+    if (t === 'senha') return `<div class="card util-item"><div class="ui-top"><b>🔑 ${esc(s.servico || '🔒')}</b><button class="x-inline" data-action="util-edit" data-id="${u.id}" aria-label="Editar">✎</button></div>
+      ${s.dono && s.dono !== 'ambos' ? `<small class="muted">de ${esc(s.dono)}</small>` : ''}
+      ${s.usuario ? `<div class="ui-campo"><small>Usuário / e-mail</small><code>${esc(s.usuario)}</code><button class="btn small ghost" data-action="util-copiar" data-id="${u.id}" data-c="usuario">Copiar</button></div>` : ''}
+      <div class="ui-campo"><small>Senha</small><code data-action="util-ver" data-id="${u.id}">${vendo ? esc(s.senha || '') : '••••••••'}</code><button class="btn small ghost" data-action="util-copiar" data-id="${u.id}" data-c="senha">Copiar</button></div>
+      ${s.link && /^https?:\/\//i.test(s.link) ? `<a class="btn small ghost" href="${esc(s.link)}" target="_blank" rel="noopener noreferrer">Abrir site ↗</a>` : ''}
+      ${s.obs ? `<small class="muted">${esc(s.obs)}</small>` : ''}</div>`;
+    if (t === 'doc') return `<div class="card util-item" data-action="util-abrir" data-id="${u.id}"><div class="ui-top"><b>🪪 ${esc(s.nome || '🔒')}</b><small class="muted">${s.dono && s.dono !== 'ambos' ? esc(s.dono) : ''}</small></div>
+      <small class="muted">${s.numero ? 'Nº ' + (vendo ? esc(s.numero) : '•••• ' + esc(String(s.numero).slice(-3))) : ''}${s.validade ? ` · vence ${fmtDate(s.validade)}${s.validade < today() ? ' ⚠️ vencido' : diasAte(s.validade) < 60 ? ' ⏳ vence logo' : ''}` : ''}</small>
+      ${(s.fotos || []).length ? `<div class="doc-thumbs">${s.fotos.map(f => /^data:image\/jpeg;base64,/.test(f) ? `<img src="${f}" alt="">` : '').join('')}</div>` : ''}</div>`;
+    return `<div class="row" data-action="util-edit" data-id="${u.id}"><span class="dir">🔁</span><span class="row-main"><b>${esc(u.nome)}</b><small>dia ${esc(String(u.dia || '—'))}${u.quem ? ' · ' + esc(u.quem) : ''}</small></span><b>${money(u.valor || 0)}</b></div>`;
+  };
+  return `
+  <button class="btn ghost small" data-action="util-tab" data-k="">‹ Utilidades</button>
+  <h2 class="title">${ic} ${nome}</h2>
+  ${secreto ? avisoCifra() : ''}
+  <div class="util-acoes">${itens.length > 4 || q ? `<input class="inp" id="util-busca" placeholder="Buscar…" value="${esc(P.utilBusca)}">` : ''}<button class="btn primary" data-action="util-novo" ${secreto && !cifraPronta() ? 'disabled' : ''}>+ Adicionar</button></div>
+  ${t === 'assin' && itens.length ? `<div class="card"><b>Total por mês: ${money(totalAss)}</b> <small class="muted">· por ano ${money(totalAss * 12)}</small></div>` : ''}
+  ${itens.map(linha).join('') || emptyState(q ? 'Nada encontrado.' : 'Nada aqui ainda.')}
+  ${secreto ? '<p class="muted small center">Toque nos ••• para mostrar por 20 segundos.</p>' : ''}`;
+};
+
+VIEWS.util = renderUtil;
+const _imgParaJPEG = async (file, max = 1000) => {
+  const img = await createImageBitmap(file); const s = Math.min(1, max / Math.max(img.width, img.height));
+  const c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.62);
+};
+utilForm = function (id) {
+  const u = id ? P.util.find(x => x.id === id) : null, t = u?.tipo || P.utilTipo || 'wifi', s = u ? P.plain[u.id] || {} : {};
+  F = { kind: 'util', id: u?.id || null, tipo: t, ...s, fotos: [...(s.fotos || [])], dono: s.dono || 'ambos',
+    nome: t === 'assin' ? u?.nome || '' : s.nome || '', valor: u?.valor ? (u.valor / 100).toFixed(2).replace('.', ',') : '', dia: u?.dia || '', quem: u?.quem || '' };
+  drawUtilForm(!!u);
+};
+function drawUtilForm(edit) {
+  const t = F.tipo;
+  const donos = `<div class="field"><span>De quem é</span><div class="chips">${Object.entries(DONOS).map(([k, l]) => `<button class="chip ${F.dono === k ? 'on' : ''}" data-action="f-chip" data-g="dono" data-k="${k}">${l}</button>`).join('')}</div></div>`;
+  const body = t === 'wifi' ? `${fld('Nome da rede', 'rede', F.rede, 'maxlength="60"')}${fld('Senha', 'senha', F.senha, 'maxlength="100" autocomplete="off"')}${fld('Onde', 'local', F.local, 'maxlength="60" placeholder="Casa, casa da mãe…"')}`
+    : t === 'senha' ? `${fld('Site ou aplicativo', 'servico', F.servico, 'maxlength="60" placeholder="Ex.: Netflix, banco, Gov.br"')}${fld('Usuário / e-mail / CPF', 'usuario', F.usuario, 'maxlength="100" autocomplete="off"')}${fld('Senha', 'senha', F.senha, 'maxlength="120" autocomplete="new-password"')}${fld('Link (opcional)', 'link', F.link, 'maxlength="200" placeholder="https://"')}${donos}${area('Observações', 'obs', F.obs, 'maxlength="400" placeholder="Ex.: senha do cartão NÃO vai aqui"')}`
+    : t === 'doc' ? `${fld('Documento', 'nome', F.nome, 'maxlength="60" placeholder="CNH, RG, CPF, cartão do SUS, seguro…"')}${donos}${fld('Número', 'numero', F.numero, 'maxlength="60" autocomplete="off"')}<div class="grid2">${fld('Emissão', 'emissao', F.emissao, 'type="date"')}${fld('Validade', 'validade', F.validade, 'type="date"')}</div>${area('Observações', 'obs', F.obs, 'maxlength="500"')}
+      <div class="field"><span>Fotos (frente e verso)</span><div class="doc-thumbs edit">${F.fotos.map((f, i) => `<div><img src="${f}" alt=""><button class="x-inline" data-action="doc-fdel" data-i="${i}">×</button></div>`).join('')}</div>
+      ${F.fotos.length < 2 ? `<label class="btn ghost full">📷 Adicionar foto<input type="file" accept="image/*" hidden data-input="doc-foto"></label>` : ''}</div>`
+    : `${fld('Serviço', 'nome', F.nome, 'maxlength="40" placeholder="Netflix, Spotify…"')}<div class="grid2">${fld('Valor por mês', 'valor', F.valor, 'inputmode="decimal" placeholder="0,00"')}${fld('Dia da cobrança', 'dia', F.dia, 'inputmode="numeric" maxlength="2"')}</div>${fld('Quem paga', 'quem', F.quem, 'maxlength="20"')}`;
+  sheet((edit ? 'Editar ' : 'Novo: ') + UTIL_MENU.find(m => m[0] === t)[2].toLowerCase(), body, `${edit ? '<button class="btn ghost danger" data-action="util-del">Apagar</button>' : ''}<button class="btn primary grow" data-action="util-salvar">Salvar${t !== 'assin' ? ' 🔒' : ''}</button>`);
+}
+utilSalvar = async function () {
+  const id = F.id || novoId();
+  if (F.tipo === 'assin') {
+    if (!F.nome.trim()) return toast('Informe o serviço.'); const v = F.valor ? parseMoney(F.valor) : 0; if (isNaN(v)) return toast('Valor inválido.');
+    if (await portalSave('util', { id, tipo: 'assin', nome: F.nome.trim().slice(0, 40), valor: v, dia: Math.min(31, Math.max(0, parseInt(F.dia) || 0)), quem: (F.quem || '').slice(0, 20), em: Date.now() }, 'Salvo ✓')) closeSheet();
+    return;
+  }
+  const dono = DONOS[F.dono] ? F.dono : 'ambos';
+  const dados = F.tipo === 'wifi' ? { rede: (F.rede || '').slice(0, 60), senha: (F.senha || '').slice(0, 100), local: (F.local || '').slice(0, 60) }
+    : F.tipo === 'senha' ? { servico: (F.servico || '').slice(0, 60), usuario: (F.usuario || '').slice(0, 100), senha: (F.senha || '').slice(0, 120), link: /^https?:\/\//i.test(F.link || '') ? F.link.slice(0, 200) : '', obs: (F.obs || '').slice(0, 400), dono }
+    : { nome: (F.nome || '').slice(0, 60), dono, numero: (F.numero || '').slice(0, 60), emissao: okDate(F.emissao) ? F.emissao : '', validade: okDate(F.validade) ? F.validade : '', obs: (F.obs || '').slice(0, 500), fotos: (F.fotos || []).filter(f => /^data:image\/jpeg;base64,/.test(f)).slice(0, 2) };
+  if (!(dados.rede || dados.nome || dados.servico)) return toast('Preencha o nome.');
+  try {
+    const enc = await cifrar(JSON.stringify(dados));
+    if (enc.length > 900000) return toast('As fotos ficaram grandes demais. Tire de novo mais de perto.');
+    P.plain[id] = dados;
+    if (await portalSave('util', { id, tipo: F.tipo, enc, em: Date.now() }, '🔒 Salvo e trancado ✓')) closeSheet();
+  } catch (e) { toast(e.message); }
+};
+function abrirDoc(id) {
+  const u = P.util.find(x => x.id === id), s = P.plain[id]; if (!u || !s) return;
+  sheet(`🪪 ${esc(s.nome)}`, `
+    ${s.dono && s.dono !== 'ambos' ? `<p class="muted">de ${esc(s.dono)}</p>` : ''}
+    ${s.numero ? `<div class="ui-campo"><small>Número</small><code>${esc(s.numero)}</code><button class="btn small ghost" data-action="util-copiar" data-id="${id}" data-c="numero">Copiar</button></div>` : ''}
+    ${s.emissao ? `<p><small class="muted">Emissão</small> ${fmtDate(s.emissao)}</p>` : ''}${s.validade ? `<p><small class="muted">Validade</small> ${fmtDate(s.validade)}${s.validade < today() ? ' ⚠️ vencido' : ''}</p>` : ''}
+    ${s.obs ? `<p class="pre">${esc(s.obs)}</p>` : ''}
+    ${(s.fotos || []).map(f => /^data:image\/jpeg;base64,/.test(f) ? `<img class="foto-grande" src="${f}" alt="">` : '').join('')}`,
+    `<button class="btn ghost grow" data-action="util-edit" data-id="${id}">✎ Editar</button>`);
+}
+
+const _portalAction6 = portalAction;
+portalAction = async function (a, d) {
+  switch (a) {
+    case 'util-tab': P.utilTipo = d.k || null; P.vendo = null; P.utilBusca = ''; rerender(); return true;
+    case 'util-abrir': abrirDoc(d.id); return true;
+    case 'util-edit': closeSheet(); utilForm(d.id); return true;
+    case 'util-salvar': await utilSalvar(); return true;
+    case 'doc-fdel': F.fotos.splice(+d.i, 1); drawUtilForm(!!F.id); return true;
+    case 'util-copiar': { const v = P.plain[d.id]?.[d.c || 'senha']; if (v) { try { await navigator.clipboard.writeText(v); toast('Copiado ✓ (some da área de transferência em 30 s)'); setTimeout(() => navigator.clipboard.writeText('').catch(() => {}), 30000); } catch { toast('Não deu para copiar.'); } } return true; }
+  }
+  return _portalAction6(a, d);
+};
+const _portalInput6 = portalInput;
+portalInput = async function (k, el) {
+  if (k === 'doc-foto') {
+    const f = el.files[0]; if (!f || !/^image\//.test(f.type)) return true;
+    try { F.fotos.push(await _imgParaJPEG(f)); drawUtilForm(!!F.id); } catch { toast('Não consegui ler a foto.'); }
+    return true;
+  }
+  return _portalInput6(k, el);
+};
+document.addEventListener('input', ev => { if (ev.target.id === 'util-busca') { P.utilBusca = ev.target.value; clearTimeout(P._ub); P._ub = setTimeout(() => { const pos = ev.target.selectionStart; rerender(); const b = $('#util-busca'); if (b) { b.focus(); b.setSelectionRange(pos, pos); } }, 300); } });
+for (const g of HUB) for (const it of g.items) if (it[0] === 'util') { it[1] = '🗂️'; it[2] = 'Documentos e senhas'; it[3] = 'Docs, senhas, Wi-Fi, assinaturas'; }
