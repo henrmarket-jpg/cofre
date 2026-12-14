@@ -505,6 +505,7 @@ function feriados(y) {
 function diaUtil(ds) { const [y, m, d] = ds.split('-').map(Number); const w = new Date(y, m - 1, d).getDay(); return w !== 0 && w !== 6 && !feriados(y).has(ds); }
 function cdiEm(acc, ds) { let v = acc.rates[0]?.cdi || 0; for (const r of acc.rates) if (r.from <= ds) v = r.cdi; return v; }
 function fluxoConta(e) {
+  if (e.foraConta) return [];
   if (e.type === 'in') return [{ date: e.date, v: e.amount }];
   if (e.payMethod === 'credito' || e.payMethod === 'dinheiro') return [];
   if (e.payMethod === 'folha') return e.folhaStatus === 'descontado' && e.paidDate ? [{ date: e.paidDate, v: -e.amount }] : [];
@@ -686,7 +687,7 @@ function closeSheet() { $('#sheet').classList.remove('open'); document.body.clas
 let F = null; // estado do formulário aberto
 
 function newEntryState(over = {}) {
-  return { id: null, type: 'in', amount: '', date: today(), origin: '', category: '', motivo: '', paraQue: '', eventId: '', nfce: null, semNota: false, payMethod: '', attachments: [], pending: [], removed: [], folhaSel: null, novos: [], parcelas: '1', jaPagas: '0', fatSel: null, ...over };
+  return { id: null, type: 'in', amount: '', date: today(), origin: '', category: '', motivo: '', paraQue: '', eventId: '', nfce: null, semNota: false, foraConta: false, payMethod: '', attachments: [], pending: [], removed: [], folhaSel: null, novos: [], parcelas: '1', jaPagas: '0', fatSel: null, ...over };
 }
 function openEntry(id, preset = {}) {
   if (id) {
@@ -767,6 +768,7 @@ function drawEntry() {
   <label class="field"><span>Motivo</span><input placeholder="${isIn ? 'Ex.: mensalidade do João' : 'Ex.: carne do churrasco'}" value="${esc(F.motivo)}" data-input="f" data-k="motivo"></label>
   <label class="field"><span>Para que foi / observações</span><textarea rows="2" placeholder="Ex.: dinheiro para comprar a carne do churrasco de domingo" data-input="f" data-k="paraQue">${esc(F.paraQue)}</textarea></label>
   <label class="field"><span>Evento</span><select data-input="f" data-k="eventId"><option value="">Nenhum</option>${S.events.map(v => `<option value="${v.id}" ${F.eventId === v.id ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}<option value="__new">+ Criar novo evento…</option></select></label>
+  ${contaChipHTML()}
   <h3 class="section">Comprovantes</h3>
   ${isIn ? slotHTML('comprovante', 'Comprovante do recebimento') : `
     ${slotHTML('nota', 'Nota fiscal / cupom', `<button class="btn small ghost" data-action="scan-qr">▦ QR do cupom</button>`)}
@@ -791,7 +793,15 @@ function initFatura() {
   if (!F || F.type !== 'out' || F.category !== 'fatura' || F.fatSel) return;
   const fim = F.date || today();
   F.fatSel = new Set(F.id ? S.entries.filter(x => x.faturaId === F.id).map(x => x.id) : faturaCandidates().filter(x => x.date.slice(0, 7) <= fim.slice(0, 7)).map(x => x.id));
+  if (!F.id && !F.amount) F.amount = fatValorTxt();
 }
+function contaChipHTML() {
+  const acc = getAcc(); if (!acc || F.payMethod === 'credito' || F.payMethod === 'dinheiro') return '';
+  const isIn = F.type === 'in';
+  if (F.date && F.date < acc.startDate) return `<p class="hint info">Data antes de você informar o saldo da conta (${fmtDate(acc.startDate)}): não mexe no saldo atual.</p>`;
+  return `<button class="chip fora-conta ${F.foraConta ? 'on' : ''}" data-action="fora-conta">${F.foraConta ? '✓ ' : ''}${isIn ? 'Já tinha entrado antes do saldo atual (não somar na conta)' : 'Pago antes do saldo atual (não descontar da conta)'}</button>`;
+}
+function fatValorTxt() { const v = S.entries.filter(x => F.fatSel?.has(x.id)).reduce((s, x) => s + x.amount, 0); return v ? (v / 100).toFixed(2).replace('.', ',') : ''; }
 function faturaSumHTML() {
   const sel = S.entries.filter(x => F.fatSel?.has(x.id)).reduce((s, x) => s + x.amount, 0);
   const v = parseMoney(F.amount) || 0, dif = v - sel;
@@ -885,6 +895,7 @@ async function saveEntry() {
     origin: F.type === 'in' ? F.origin : null, category: F.type === 'out' ? F.category : null,
     motivo: F.motivo.trim(), paraQue: F.paraQue.trim(), eventId: F.eventId || null,
     nfce: F.type === 'out' ? F.nfce : null, attachments: atts,
+    foraConta: !!F.foraConta,
     semNota: F.type === 'out' && !!F.semNota && !F.nfce && !atts.some(a => a.slot === 'nota'),
     payMethod: F.type === 'out' ? (F.payMethod || null) : null,
     discardAfter: descarteDe(F.date), createdAt: old?.createdAt || Date.now(), updatedAt: Date.now(),
@@ -1268,7 +1279,7 @@ function cleanRec(store, r) {
     r.folhaStatus = r.payMethod === 'folha' ? (r.folhaStatus === 'descontado' ? 'descontado' : 'pendente') : undefined;
     r.paidBy = r.payMethod === 'folha' && okId(r.paidBy) ? r.paidBy : null;
     r.paidDate = r.payMethod === 'folha' && okDate(r.paidDate) ? r.paidDate : null;
-    r.semNota = r.semNota === true;
+    r.semNota = r.semNota === true; r.foraConta = r.foraConta === true;
     r.nfce = r.nfce ? { chave: String(r.nfce.chave || '').replace(/\D/g, '').slice(0, 44), url: /^https?:\/\//i.test(r.nfce.url || '') ? String(r.nfce.url).slice(0, 500) : '' } : null;
   } else {
     if (r.date && !okDate(r.date)) r.date = '';
@@ -1574,6 +1585,7 @@ document.addEventListener('click', async ev => {
     case 'go-config': location.hash = 'config'; break;
     case 'new-entry': openEntry(null, { date: d.date || today(), eventId: d.event || '' }); break;
     case 'edit-entry': openEntry(d.id); break;
+    case 'fora-conta': F.foraConta = !F.foraConta; drawEntry(); break;
     case 'sem-nota': F.semNota = !F.semNota; drawEntry(); break;
     case 'close-sheet': closeSheet(); break;
     case 'f-type': {
@@ -1662,7 +1674,7 @@ document.addEventListener('change', async ev => {
     F.kind === 'doc' ? drawDoc() : drawEntry();
   }
   if (k === 'import-backup' && el.files[0]) importBackup(el.files[0]);
-  if (k === 'fat-pick') { el.checked ? F.fatSel.add(el.dataset.id) : F.fatSel.delete(el.dataset.id); const fs = $('#fat-sum'); if (fs) fs.innerHTML = faturaSumHTML(); }
+  if (k === 'fat-pick') { el.checked ? F.fatSel.add(el.dataset.id) : F.fatSel.delete(el.dataset.id); F.amount = fatValorTxt(); const ai = $('[data-input=f][data-k=amount]'); if (ai) ai.value = F.amount; const fs = $('#fat-sum'); if (fs) fs.innerHTML = faturaSumHTML(); }
   if (k === 'folha-pick') { el.checked ? F.folhaSel.add(el.dataset.id) : F.folhaSel.delete(el.dataset.id); const fs = $('#folha-sum'); if (fs) fs.innerHTML = folhaSumHTML(); }
   if (k === 'disc') { el.checked ? F.sel.add(el.dataset.id) : F.sel.delete(el.dataset.id); }
 });
