@@ -2951,3 +2951,150 @@ async function backupPortal() {
 }
 const _portalStart3 = portalStart;
 portalStart = function () { _portalStart3(); setTimeout(backupPortal, 20000); };
+
+
+/* =====================================================================
+   PORTAL — parte 4: Calendário do casal (mês) com obrigações, eventos e lembretes
+   ===================================================================== */
+Object.assign(TIPOS_AG, { obrigacao: ['📋', 'Obrigação'], evento: ['🎉', 'Evento'], lembrete: ['🔔', 'Lembrete'] });
+const ORDEM_TIPOS = ['obrigacao', 'compromisso', 'evento', 'lembrete', 'aniversario', 'especial'];
+const REPETE = { nao: 'Não repete', semanal: 'Toda semana', mensal: 'Todo mês', anual: 'Todo ano' };
+const repeteDe = e => e.repete || (e.anual ? 'anual' : 'nao');
+PORTAL_VIEWS.push('cal');
+VIEWS.cal = renderCalCasal;
+
+/* Em quais dias de um mês o item aparece */
+function diasDoMes(e, mes) {
+  if (!okDate(e.data)) return [];
+  const [y, m] = mes.split('-').map(Number), ult = new Date(y, m, 0).getDate(), r = repeteDe(e);
+  if (e.data.slice(0, 7) > mes && r !== 'nao') return [];
+  if (r === 'nao') return e.data.slice(0, 7) === mes ? [e.data] : [];
+  if (r === 'anual') { const d = `${mes}-${e.data.slice(8)}`; return e.data.slice(5, 7) === mes.slice(5) && d >= e.data ? [d] : []; }
+  if (r === 'mensal') { const d = `${mes}-${pad(Math.min(+e.data.slice(8), ult))}`; return d >= e.data ? [d] : []; }
+  if (r === 'semanal') {
+    const out = [], base = new Date(e.data + 'T12:00'), w = base.getDay();
+    for (let d = 1; d <= ult; d++) { const ds = `${mes}-${pad(d)}`; if (ds >= e.data && new Date(ds + 'T12:00').getDay() === w) out.push(ds); }
+    return out;
+  }
+  return [];
+}
+function itensDoDia(ds) {
+  return P.agenda.filter(e => !e._trancado && diasDoMes(e, ds.slice(0, 7)).includes(ds))
+    .sort((a, b) => (a.hora || '99').localeCompare(b.hora || '99') || ORDEM_TIPOS.indexOf(a.tipo) - ORDEM_TIPOS.indexOf(b.tipo));
+}
+const feitoEm = (e, ds) => (e.feitos || []).includes(ds);
+/* Próximas ocorrências (substitui a versão só-anual) */
+proximaData = function (e, hoje = today()) {
+  for (let i = 0; i < 14; i++) { const mes = shiftMonth(hoje.slice(0, 7), i); const d = diasDoMes(e, mes).find(x => x >= hoje); if (d) return d; }
+  return e.data;
+};
+function atrasadas() {
+  const hoje = today(), out = [];
+  for (const e of P.agenda) {
+    if (e._trancado || e.tipo !== 'obrigacao') continue;
+    for (let i = -2; i <= 0; i++) for (const d of diasDoMes(e, shiftMonth(hoje.slice(0, 7), i))) if (d < hoje && !feitoEm(e, d)) out.push({ e, d });
+  }
+  return out.sort((a, b) => a.d.localeCompare(b.d));
+}
+
+P.calMes = null; P.calDia = null;
+function renderCalCasal() {
+  const g = portalGate(); if (g) return `<h2 class="title">Calendário do casal</h2>${g}`;
+  const mes = P.calMes || today().slice(0, 7), dia = P.calDia || (mes === today().slice(0, 7) ? today() : mes + '-01');
+  const [y, m] = mes.split('-').map(Number), ult = new Date(y, m, 0).getDate(), off = new Date(y, m - 1, 1).getDay();
+  const porDia = {};
+  for (const e of P.agenda) if (!e._trancado) for (const d of diasDoMes(e, mes)) (porDia[d] ||= []).push(e);
+  let cells = '';
+  for (let i = 0; i < off; i++) cells += '<span class="cc vazio"></span>';
+  for (let d = 1; d <= ult; d++) {
+    const ds = `${mes}-${pad(d)}`, its = (porDia[ds] || []).sort((a, b) => ORDEM_TIPOS.indexOf(a.tipo) - ORDEM_TIPOS.indexOf(b.tipo));
+    const pend = its.some(e => e.tipo === 'obrigacao' && !feitoEm(e, ds));
+    cells += `<button class="cc ${ds === today() ? 'hoje' : ''} ${ds === dia ? 'sel' : ''} ${pend && ds < today() ? 'atraso' : ''}" data-action="cc-dia" data-d="${ds}"><b>${d}</b><span class="cc-ic">${its.slice(0, 3).map(e => TIPOS_AG[e.tipo]?.[0] || '📌').join('')}${its.length > 3 ? '+' : ''}</span></button>`;
+  }
+  const lista = itensDoDia(dia), atr = atrasadas();
+  return `
+  <h2 class="title">Calendário do casal</h2>
+  ${atr.length ? `<div class="card alert soft"><b>📋 ${atr.length} obrigaç${atr.length > 1 ? 'ões' : 'ão'} atrasada${atr.length > 1 ? 's' : ''}</b><span>${atr.slice(0, 3).map(x => `${esc(x.e.titulo)} (${fmtDate(x.d)})`).join(' · ')}</span></div>` : ''}
+  <div class="month-nav"><button class="icon-btn" data-action="cc-mes" data-d="-1">‹</button><b>${MESES[m - 1]} ${y}</b><button class="icon-btn" data-action="cc-mes" data-d="1">›</button></div>
+  <div class="card cal-casal"><div class="cc-sem">${['D', 'S', 'T', 'Q', 'Q', 'S', 'S'].map(x => `<span>${x}</span>`).join('')}</div><div class="cc-grid">${cells}</div>
+    <div class="cc-leg">${ORDEM_TIPOS.map(k => `<span>${TIPOS_AG[k][0]} ${TIPOS_AG[k][1]}</span>`).join('')}</div></div>
+  <div class="dia-head2"><h3>${fmtDateLong(dia)}</h3><button class="btn primary small" data-action="ag-novo-dia" data-d="${dia}">+ Adicionar</button></div>
+  ${lista.map(e => {
+    const ob = e.tipo === 'obrigacao', ok = feitoEm(e, dia);
+    return `<div class="row ag-item ${ok ? 'done' : ''}">
+      ${ob ? `<input type="checkbox" class="big-check" data-input="ob-feito" data-id="${e.id}" data-d="${dia}" ${ok ? 'checked' : ''} aria-label="Feito">` : `<span class="dir ev">${TIPOS_AG[e.tipo]?.[0] || '📌'}</span>`}
+      <span class="row-main" data-action="ag-edit" data-id="${e.id}"><b>${ob ? '📋 ' : ''}${esc(e.titulo)}</b><small>${e.hora ? esc(e.hora) + ' · ' : ''}${TIPOS_AG[e.tipo]?.[1] || ''}${repeteDe(e) !== 'nao' ? ' · ' + REPETE[repeteDe(e)].toLowerCase() : ''}${e.quem && e.quem !== 'ambos' ? ' · ' + esc(e.quem) : ''}${ok && e.feitoPor?.[dia] ? ` · feito por ${esc(e.feitoPor[dia])}` : ''}</small>${e.nota ? `<small class="muted">${esc(e.nota)}</small>` : ''}</span></div>`;
+  }).join('') || `<p class="muted center">Nada marcado neste dia.</p>`}
+  <p class="muted small center">Compartilhado: o que um marca, o outro vê. Os lembretes avisam na véspera e no dia, quando o app é aberto.</p>`;
+}
+
+/* Formulário da agenda com os novos tipos e repetição */
+agForm = function (id, dataPadrao) {
+  const e = id ? P.agenda.find(x => x.id === id) : null;
+  F = { kind: 'ag', id: e?.id || null, titulo: e?.titulo || '', data: e?.data || dataPadrao || today(), hora: e?.hora || '', tipo: e?.tipo || 'compromisso', repete: e ? repeteDe(e) : 'nao', quem: e?.quem || 'ambos', nota: e?.nota || '', feitos: e?.feitos || [], feitoPor: e?.feitoPor || {} };
+  sheet(e ? 'Editar' : 'Novo no calendário', `
+    ${fld('O quê', 'titulo', F.titulo, 'maxlength="80" placeholder="Ex.: Pagar a luz, dentista, aniversário da mãe…"')}
+    <div class="chips wrap">${ORDEM_TIPOS.map(k => `<button class="chip ${F.tipo === k ? 'on' : ''}" data-action="f-chip" data-g="tipo" data-k="${k}">${TIPOS_AG[k][0]} ${TIPOS_AG[k][1]}</button>`).join('')}</div>
+    <div class="grid2">${fld('Data', 'data', F.data, 'type="date"')}${fld('Hora (opcional)', 'hora', F.hora, 'type="time"')}</div>
+    <div class="field"><span>Repete</span><div class="chips wrap">${Object.entries(REPETE).map(([k, l]) => `<button class="chip ${F.repete === k ? 'on' : ''}" data-action="f-chip" data-g="repete" data-k="${k}">${l}</button>`).join('')}</div></div>
+    <div class="field"><span>Para quem</span><div class="chips">${['ambos', 'Henrique', 'Paula'].map(p => `<button class="chip ${F.quem === p ? 'on' : ''}" data-action="f-chip" data-g="quem" data-k="${p}">${p === 'ambos' ? 'Os dois' : p}</button>`).join('')}</div></div>
+    ${area('Observação', 'nota', F.nota, 'maxlength="500"')}
+    <p class="hint info">📋 Obrigação ganha um quadradinho para marcar como feita (ex.: pagar conta, levar o carro na revisão). Se passar do dia sem marcar, aparece como atrasada.</p>`,
+    `${e ? '<button class="btn ghost danger" data-action="ag-del">Apagar</button>' : ''}<button class="btn primary grow" data-action="ag-salvar">Salvar</button>`);
+};
+agSalvar = async function () {
+  if (!F.titulo.trim()) return toast('Escreva o que é.'); if (!okDate(F.data)) return toast('Data inválida.');
+  const o = { id: F.id || novoId(), titulo: F.titulo.trim().slice(0, 80), data: F.data, hora: /^\d\d:\d\d$/.test(F.hora) ? F.hora : '', tipo: TIPOS_AG[F.tipo] ? F.tipo : 'compromisso',
+    repete: REPETE[F.repete] ? F.repete : 'nao', anual: F.repete === 'anual', quem: F.quem, nota: F.nota.slice(0, 500), feitos: (F.feitos || []).filter(okDate).slice(-120), feitoPor: F.feitoPor || {}, autor: SESSION.user, em: Date.now() };
+  if (await portalSave('agenda', o, 'Salvo no calendário ✓')) { closeSheet(); P.calDia = o.data; P.calMes = o.data.slice(0, 7); rerender(); }
+};
+/* Lembretes: obrigações pendentes também avisam */
+lembretesAgenda = function () {
+  for (const { e, d } of proximosEventos(1)) {
+    if (e.tipo === 'obrigacao' && feitoEm(e, d)) continue;
+    if (e.quem && e.quem !== 'ambos' && e.quem !== SESSION.user && e.tipo === 'obrigacao') continue;
+    const k = `cofre:lembrete:${e.id}:${d}:${diasAte(d)}`;
+    if (localStorage.getItem(k)) continue;
+    localStorage.setItem(k, '1');
+    avisar(`${TIPOS_AG[e.tipo]?.[0] || '📌'} ${diasAte(d) === 0 ? 'Hoje' : 'Amanhã'}`, `${e.titulo}${e.hora ? ' às ' + e.hora : ''}`);
+  }
+};
+
+/* Hub: "Calendário do casal" no lugar da agenda; o das finanças fica com nome próprio */
+for (const g of HUB) for (const it of g.items) {
+  if (it[0] === 'agenda') { it[0] = 'cal'; it[1] = '📅'; it[2] = 'Calendário do casal'; it[3] = 'Obrigações, eventos, lembretes'; }
+  if (it[0] === 'calendario') { it[2] = 'Calendário das finanças'; it[3] = 'Seus lançamentos por dia'; }
+}
+const _renderHub4 = renderHub;
+renderHub = function () {
+  let h = _renderHub4();
+  const atr = atrasadas();
+  if (atr.length) h = h.replace('<h3 class="section">Finanças</h3>', `<a class="card alert soft" href="#cal"><b>📋 ${atr.length} obrigaç${atr.length > 1 ? 'ões' : 'ão'} atrasada${atr.length > 1 ? 's' : ''}</b><span>${atr.slice(0, 2).map(x => esc(x.e.titulo)).join(' · ')}</span></a><h3 class="section">Finanças</h3>`);
+  return h.replace(/href="#agenda"/g, 'href="#cal"');
+};
+VIEWS.hub = renderHub;
+
+const _portalAction5 = portalAction;
+portalAction = async function (a, d) {
+  switch (a) {
+    case 'cc-mes': P.calMes = shiftMonth(P.calMes || today().slice(0, 7), +d.d); P.calDia = P.calMes + '-01'; rerender(); return true;
+    case 'cc-dia': P.calDia = d.d; rerender(); return true;
+    case 'ag-novo-dia': agForm(null, d.d); return true;
+    case 'ag-novo': agForm(null, P.calDia); return true;
+    case 'ag-edit': agForm(d.id); return true;
+    case 'ag-salvar': await agSalvar(); return true;
+  }
+  return _portalAction5(a, d);
+};
+const _portalInput5 = portalInput;
+portalInput = async function (k, el) {
+  if (k === 'ob-feito') {
+    const e = P.agenda.find(x => x.id === el.dataset.id); if (!e) return true;
+    const d = el.dataset.d, feitos = new Set(e.feitos || []), feitoPor = { ...(e.feitoPor || {}) };
+    if (el.checked) { feitos.add(d); feitoPor[d] = SESSION.user; } else { feitos.delete(d); delete feitoPor[d]; }
+    for (const k2 of Object.keys(feitoPor)) if (!feitos.has(k2)) delete feitoPor[k2];
+    await portalSave('agenda', { ...e, feitos: [...feitos].sort().slice(-120), feitoPor }, el.checked ? 'Feito ✓' : '');
+    return true;
+  }
+  return _portalInput5(k, el);
+};
