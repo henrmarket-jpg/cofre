@@ -134,7 +134,11 @@ const tx = (store, mode, fn) => new Promise((res, rej) => {
 const dbAll = s => tx(s, 'readonly', st => st.getAll());
 const dbGet = (s, id) => tx(s, 'readonly', st => st.get(id));
 const dbPut = (s, o) => tx(s, 'readwrite', st => st.put(o));
-const dbDel = (s, id) => tx(s, 'readwrite', st => st.delete(id));
+const dbDelRaw = (s, id) => tx(s, 'readwrite', st => st.delete(id));
+// Exclusões viram "lápides" sincronizadas, para o outro aparelho também apagar (e não ressuscitar o registro)
+function lapides() { try { return JSON.parse(setting('lapides') || '{}'); } catch { return {}; } }
+function setLapides(m) { const lim = Date.now() - 120 * 864e5; for (const k in m) if (m[k] < lim) delete m[k]; setting('lapides', JSON.stringify(m)); }
+const dbDel = (s, id) => { if (['entries', 'events', 'docs'].includes(s)) { const m = lapides(); m[s + ':' + id] = Date.now(); setLapides(m); } return dbDelRaw(s, id); };
 
 const S = { entries: [], events: [], docs: [], month: today().slice(0, 7), filter: 'all', q: '', calMonth: today().slice(0, 7), calDay: today(), repMode: 'mes', repYear: Number(today().slice(0, 4)) };
 async function loadAll() {
@@ -1295,9 +1299,17 @@ function cleanRec(store, r) {
 }
 async function mergeData(data, getFile) {
   let n = 0;
+  // lápides: junta as dos dois aparelhos e apaga aqui o que foi excluído lá
+  const lap = lapides(), rem = data.deleted && typeof data.deleted === 'object' ? data.deleted : {};
+  for (const [k, t] of Object.entries(rem)) if (/^(entries|events|docs):[\w-]{1,80}$/.test(k) && Number.isFinite(t) && t > (lap[k] || 0)) lap[k] = t;
+  setLapides(lap);
+  for (const [k, t] of Object.entries(lap)) { const [st, id] = k.split(':'); const cur = await dbGet(st, id); if (cur && (cur.updatedAt || 0) <= t) { await dbDelRaw(st, id); n++; } }
+  const remotos = new Set();
   for (const [store, key] of [['entries', 'entries'], ['events', 'events'], ['docs', 'docs']]) {
     for (const raw of (Array.isArray(data[key]) ? data[key] : []).slice(0, 50000)) {
       const rec = cleanRec(store, raw); if (!rec) continue;
+      remotos.add(store + ':' + rec.id + ':' + (rec.updatedAt || 0));
+      if (lap[store + ':' + rec.id] >= (rec.updatedAt || 0)) continue;
       const cur = await dbGet(store, rec.id);
       if (!cur || (rec.updatedAt || 0) > (cur.updatedAt || 0)) { await dbPut(store, rec); n++; }
       for (const a of rec.attachments || []) if (!(await dbGet('files', a.id))) { const f = await getFile(a); if (f) await dbPut('files', f); }
@@ -1305,6 +1317,10 @@ async function mergeData(data, getFile) {
   }
   const acc = cleanAccount(data.account);
   if (acc && (!getAcc() || (acc.updatedAt || 0) > (getAcc().updatedAt || 0))) { setAcc(acc, true); n++; }
+  // se este aparelho tem algo que o Drive não tem (ou mais novo), precisa enviar
+  for (const st of ['entries', 'events', 'docs']) for (const r of await dbAll(st)) if (!remotos.has(st + ':' + r.id + ':' + (r.updatedAt || 0))) { mergeData.localAhead = true; break; }
+  if (Object.keys(lap).some(k => !(k in rem))) mergeData.localAhead = true;
+  if (getAcc() && (!acc || (getAcc().updatedAt || 0) > (acc.updatedAt || 0))) mergeData.localAhead = true;
   return n;
 }
 async function importBackup(file) {
@@ -1370,7 +1386,7 @@ async function makeThumb(blob) {
 }
 function enrichedData() {
   const entries = S.entries.map(e => ({ ...e, label: (e.type === 'in' ? origemDe(e.origin)?.label : categoriaDe(e.category)?.label) + (e.payMethod ? ' · ' + payText(e) : ''), natureza: NATUREZAS[natDe(e)].label }));
-  return { app: 'cofre-comprovantes', owner: CFG.owner, version: 3, exportedAt: new Date().toISOString(), entries, events: S.events, docs: S.docs, account: getAcc() };
+  return { app: 'cofre-comprovantes', owner: CFG.owner, version: 3, exportedAt: new Date().toISOString(), entries, events: S.events, docs: S.docs, account: getAcc(), deleted: lapides() };
 }
 async function syncNow(silent = true) {
   if (!driveReady()) { if (!silent) toast('Configure o Drive em Mais › Configurações.'); return; }
@@ -1403,7 +1419,17 @@ async function syncNow(silent = true) {
         if (changed) { it.updatedAt = Date.now(); await dbPut(store, it); }
       }
     }
+    // puxa o que o outro aparelho enviou, junta, e só então envia (para um não apagar o do outro)
+    let trouxe = 0;
+    try {
+      const r = await scriptCall('getData');
+      mergeData.localAhead = false;
+      if (r.data) { trouxe = await mergeData(JSON.parse(r.data), async () => null); if (trouxe) await loadAll(); }
+      else mergeData.localAhead = true;
+      if (mergeData.localAhead) setting('dirty', '1');
+    } catch (e) { console.warn('pull', e); }
     if (up || setting('dirty')) { await scriptCall('saveData', { data: JSON.stringify(enrichedData()) }); setting('dirty', null); }
+    if (trouxe && silent) toast(`🔄 ${trouxe} atualização(ões) do outro aparelho`);
     setting('lastSync', String(Date.now()));
     if (!silent || up) toast(failed ? `Subiram ${up}, ${failed} vão tentar de novo.` : up ? `☁ ${up} arquivo${up > 1 ? 's' : ''} salvo${up > 1 ? 's' : ''} no Drive` : '☁ Tudo salvo no Drive');
   } catch (e) {
@@ -1435,7 +1461,8 @@ async function driveRestore() {
   } catch (e) { toast('Falhou: ' + e.message, 5000); }
 }
 window.addEventListener('online', () => scheduleSync(1500));
-setInterval(() => { if (pendingUploads() || setting('dirty')) syncNow(true); }, 60000);
+setInterval(() => { if (SESSION.user && !document.hidden && !$('#sheet').classList.contains('open')) syncNow(true); }, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && SESSION.user) scheduleSync(800); });
 
 /* ---------- Entrada (Henrique ou Paula, senha conferida pelo script do Google) ---------- */
 const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
