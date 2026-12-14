@@ -3164,6 +3164,7 @@ renderUtil = function () {
       ${s.obs ? `<small class="muted">${esc(s.obs)}</small>` : ''}</div>`;
     if (t === 'doc') return `<div class="card util-item" data-action="util-abrir" data-id="${u.id}"><div class="ui-top"><b>🪪 ${esc(s.nome || '🔒')}</b><small class="muted">${s.dono && s.dono !== 'ambos' ? esc(s.dono) : ''}</small></div>
       <small class="muted">${s.numero ? 'Nº ' + (vendo ? esc(s.numero) : '•••• ' + esc(String(s.numero).slice(-3))) : ''}${s.validade ? ` · vence ${fmtDate(s.validade)}${s.validade < today() ? ' ⚠️ vencido' : diasAte(s.validade) < 60 ? ' ⏳ vence logo' : ''}` : ''}</small>
+      ${pdfValido(s.pdf) ? '<small>📄 PDF anexado</small>' : ''}
       ${(s.fotos || []).length ? `<div class="doc-thumbs">${s.fotos.map(f => /^data:image\/jpeg;base64,/.test(f) ? `<img src="${f}" alt="">` : '').join('')}</div>` : ''}</div>`;
     return `<div class="row" data-action="util-edit" data-id="${u.id}"><span class="dir">🔁</span><span class="row-main"><b>${esc(u.nome)}</b><small>dia ${esc(String(u.dia || '—'))}${u.quem ? ' · ' + esc(u.quem) : ''}</small></span><b>${money(u.valor || 0)}</b></div>`;
   };
@@ -3196,7 +3197,9 @@ function drawUtilForm(edit) {
     : t === 'senha' ? `${fld('Site ou aplicativo', 'servico', F.servico, 'maxlength="60" placeholder="Ex.: Netflix, banco, Gov.br"')}${fld('Usuário / e-mail / CPF', 'usuario', F.usuario, 'maxlength="100" autocomplete="off"')}${fld('Senha', 'senha', F.senha, 'maxlength="120" autocomplete="new-password"')}${fld('Link (opcional)', 'link', F.link, 'maxlength="200" placeholder="https://"')}${donos}${area('Observações', 'obs', F.obs, 'maxlength="400" placeholder="Ex.: senha do cartão NÃO vai aqui"')}`
     : t === 'doc' ? `${fld('Documento', 'nome', F.nome, 'maxlength="60" placeholder="CNH, RG, CPF, cartão do SUS, seguro…"')}${donos}${fld('Número', 'numero', F.numero, 'maxlength="60" autocomplete="off"')}<div class="grid2">${fld('Emissão', 'emissao', F.emissao, 'type="date"')}${fld('Validade', 'validade', F.validade, 'type="date"')}</div>${area('Observações', 'obs', F.obs, 'maxlength="500"')}
       <div class="field"><span>Fotos (frente e verso)</span><div class="doc-thumbs edit">${F.fotos.map((f, i) => `<div><img src="${f}" alt=""><button class="x-inline" data-action="doc-fdel" data-i="${i}">×</button></div>`).join('')}</div>
-      ${F.fotos.length < 2 ? `<label class="btn ghost full">📷 Adicionar foto<input type="file" accept="image/*" hidden data-input="doc-foto"></label>` : ''}</div>`
+      ${F.fotos.length < 2 ? `<label class="btn ghost full">📷 Adicionar foto<input type="file" accept="image/*" hidden data-input="doc-foto"></label>` : ''}</div>
+      <div class="field"><span>PDF do documento</span>${F.pdf ? `<div class="row"><span class="dir">📄</span><span class="row-main"><b>${esc(F.pdfNome || 'documento.pdf')}</b><small>${Math.round(F.pdf.length * 0.75 / 1024)} KB</small></span><button class="x-inline" data-action="doc-pdfdel" aria-label="Tirar PDF">×</button></div>`
+        : `<label class="btn ghost full">📎 Anexar PDF<input type="file" accept="application/pdf" hidden data-input="doc-pdf"></label>`}<small class="muted">Até 650 KB (um RG/CNH digitalizado costuma ter bem menos).</small></div>`
     : `${fld('Serviço', 'nome', F.nome, 'maxlength="40" placeholder="Netflix, Spotify…"')}<div class="grid2">${fld('Valor por mês', 'valor', F.valor, 'inputmode="decimal" placeholder="0,00"')}${fld('Dia da cobrança', 'dia', F.dia, 'inputmode="numeric" maxlength="2"')}</div>${fld('Quem paga', 'quem', F.quem, 'maxlength="20"')}`;
   sheet((edit ? 'Editar ' : 'Novo: ') + UTIL_MENU.find(m => m[0] === t)[2].toLowerCase(), body, `${edit ? '<button class="btn ghost danger" data-action="util-del">Apagar</button>' : ''}<button class="btn primary grow" data-action="util-salvar">Salvar${t !== 'assin' ? ' 🔒' : ''}</button>`);
 }
@@ -3210,11 +3213,12 @@ utilSalvar = async function () {
   const dono = DONOS[F.dono] ? F.dono : 'ambos';
   const dados = F.tipo === 'wifi' ? { rede: (F.rede || '').slice(0, 60), senha: (F.senha || '').slice(0, 100), local: (F.local || '').slice(0, 60) }
     : F.tipo === 'senha' ? { servico: (F.servico || '').slice(0, 60), usuario: (F.usuario || '').slice(0, 100), senha: (F.senha || '').slice(0, 120), link: /^https?:\/\//i.test(F.link || '') ? F.link.slice(0, 200) : '', obs: (F.obs || '').slice(0, 400), dono }
-    : { nome: (F.nome || '').slice(0, 60), dono, numero: (F.numero || '').slice(0, 60), emissao: okDate(F.emissao) ? F.emissao : '', validade: okDate(F.validade) ? F.validade : '', obs: (F.obs || '').slice(0, 500), fotos: (F.fotos || []).filter(f => /^data:image\/jpeg;base64,/.test(f)).slice(0, 2) };
+    : { nome: (F.nome || '').slice(0, 60), dono, numero: (F.numero || '').slice(0, 60), emissao: okDate(F.emissao) ? F.emissao : '', validade: okDate(F.validade) ? F.validade : '', obs: (F.obs || '').slice(0, 500), fotos: (F.fotos || []).filter(f => /^data:image\/jpeg;base64,/.test(f)).slice(0, 2),
+        pdf: pdfValido(F.pdf) ? F.pdf : '', pdfNome: String(F.pdfNome || '').replace(/[^\w .()-]/g, '').slice(0, 80) };
   if (!(dados.rede || dados.nome || dados.servico)) return toast('Preencha o nome.');
   try {
     const enc = await cifrar(JSON.stringify(dados));
-    if (enc.length > 900000) return toast('As fotos ficaram grandes demais. Tire de novo mais de perto.');
+    if (enc.length > 950000) return toast('Ficou grande demais: tire uma das fotos ou use um PDF menor.');
     P.plain[id] = dados;
     if (await portalSave('util', { id, tipo: F.tipo, enc, em: Date.now() }, '🔒 Salvo e trancado ✓')) closeSheet();
   } catch (e) { toast(e.message); }
@@ -3226,6 +3230,7 @@ function abrirDoc(id) {
     ${s.numero ? `<div class="ui-campo"><small>Número</small><code>${esc(s.numero)}</code><button class="btn small ghost" data-action="util-copiar" data-id="${id}" data-c="numero">Copiar</button></div>` : ''}
     ${s.emissao ? `<p><small class="muted">Emissão</small> ${fmtDate(s.emissao)}</p>` : ''}${s.validade ? `<p><small class="muted">Validade</small> ${fmtDate(s.validade)}${s.validade < today() ? ' ⚠️ vencido' : ''}</p>` : ''}
     ${s.obs ? `<p class="pre">${esc(s.obs)}</p>` : ''}
+    ${pdfValido(s.pdf) ? `<div class="row-btns"><button class="btn primary grow" data-action="doc-pdf-abrir" data-id="${id}">📄 Abrir PDF</button><button class="btn ghost" data-action="doc-pdf-baixar" data-id="${id}">⬇ Baixar</button></div>` : ''}
     ${(s.fotos || []).map(f => /^data:image\/jpeg;base64,/.test(f) ? `<img class="foto-grande" src="${f}" alt="">` : '').join('')}`,
     `<button class="btn ghost grow" data-action="util-edit" data-id="${id}">✎ Editar</button>`);
 }
@@ -3238,12 +3243,29 @@ portalAction = async function (a, d) {
     case 'util-edit': closeSheet(); utilForm(d.id); return true;
     case 'util-salvar': await utilSalvar(); return true;
     case 'doc-fdel': F.fotos.splice(+d.i, 1); drawUtilForm(!!F.id); return true;
+    case 'doc-pdfdel': F.pdf = ''; F.pdfNome = ''; drawUtilForm(!!F.id); return true;
+    case 'doc-pdf-abrir': case 'doc-pdf-baixar': {
+      const s2 = P.plain[d.id]; if (!pdfValido(s2?.pdf)) return true;
+      const url = URL.createObjectURL(b64ToBlob(s2.pdf.split(',')[1], 'application/pdf'));
+      if (a === 'doc-pdf-abrir') { const w = window.open(url, '_blank'); if (!w) location.assign(url); }
+      else { const l = document.createElement('a'); l.href = url; l.download = (s2.pdfNome || (s2.nome || 'documento') + '.pdf').replace(/\.pdf$/i, '') + '.pdf'; document.body.appendChild(l); l.click(); l.remove(); }
+      setTimeout(() => URL.revokeObjectURL(url), 60000); return true;
+    }
     case 'util-copiar': { const v = P.plain[d.id]?.[d.c || 'senha']; if (v) { try { await navigator.clipboard.writeText(v); toast('Copiado ✓ (some da área de transferência em 30 s)'); setTimeout(() => navigator.clipboard.writeText('').catch(() => {}), 30000); } catch { toast('Não deu para copiar.'); } } return true; }
   }
   return _portalAction6(a, d);
 };
 const _portalInput6 = portalInput;
 portalInput = async function (k, el) {
+  if (k === 'doc-pdf') {
+    const f = el.files[0]; if (!f) return true;
+    if (f.type !== 'application/pdf' && !/\.pdf$/i.test(f.name)) { toast('Escolha um arquivo PDF.'); return true; }
+    if (f.size > 650 * 1024) { toast(`PDF grande demais (${Math.round(f.size / 1024)} KB). O limite é 650 KB.`); return true; }
+    const url = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(String(fr.result)); fr.readAsDataURL(f); });
+    const pdf = 'data:application/pdf;base64,' + url.split(',')[1];
+    if (!pdfValido(pdf)) { toast('Esse arquivo não parece um PDF de verdade.'); return true; }
+    F.pdf = pdf; F.pdfNome = f.name; drawUtilForm(!!F.id); return true;
+  }
   if (k === 'doc-foto') {
     const f = el.files[0]; if (!f || !/^image\//.test(f.type)) return true;
     try { F.fotos.push(await _imgParaJPEG(f)); drawUtilForm(!!F.id); } catch { toast('Não consegui ler a foto.'); }
@@ -3253,3 +3275,6 @@ portalInput = async function (k, el) {
 };
 document.addEventListener('input', ev => { if (ev.target.id === 'util-busca') { P.utilBusca = ev.target.value; clearTimeout(P._ub); P._ub = setTimeout(() => { const pos = ev.target.selectionStart; rerender(); const b = $('#util-busca'); if (b) { b.focus(); b.setSelectionRange(pos, pos); } }, 300); } });
 for (const g of HUB) for (const it of g.items) if (it[0] === 'util') { it[1] = '🗂️'; it[2] = 'Documentos e senhas'; it[3] = 'Docs, senhas, Wi-Fi, assinaturas'; }
+
+/* Aceita só PDF de verdade: começa com "%PDF" (JVBER em base64) */
+function pdfValido(d) { return typeof d === 'string' && d.length < 900000 && /^data:application\/pdf;base64,JVBER[A-Za-z0-9+/=]+$/.test(d); }
