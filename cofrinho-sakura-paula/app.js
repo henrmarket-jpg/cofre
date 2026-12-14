@@ -214,7 +214,7 @@ async function openFile(id) {
 }
 
 /* ---------- Navegação ---------- */
-const VIEWS = { hub: renderHub, mural: renderMural, compras: renderCompras, tarefas: renderTarefas, inicio: renderHome, lancamentos: renderList, gastos: renderGastos, calendario: renderCalendar, eventos: renderEvents, mais: renderMore, documentos: renderDocs, relatorios: renderReports, config: renderConfig };
+const VIEWS = { casal: renderCasal, hub: renderHub, mural: renderMural, compras: renderCompras, tarefas: renderTarefas, inicio: renderHome, lancamentos: renderList, gastos: renderGastos, calendario: renderCalendar, eventos: renderEvents, mais: renderMore, documentos: renderDocs, relatorios: renderReports, config: renderConfig };
 function route() {
   if (!DB || !SESSION.user) return;
   const v = (location.hash.slice(1) || 'hub').split('/')[0];
@@ -245,11 +245,11 @@ const ehParcelado = e => e.type === 'out' && e.payMethod === 'credito' && (e.par
 function faltando(e) {
   if (e.parentId) return [];
   const slots = (e.attachments || []).map(a => a.slot);
-  if (e.type === 'in') return slots.includes('comprovante') ? [] : ['comprovante'];
+  if (e.type === 'in') return slots.includes('comprovante') || e.semComp ? [] : ['comprovante'];
   const f = [], cat = categoriaDe(e.category);
   if (!cat?.noNota && !slots.includes('nota') && !e.nfce && !e.semNota) f.push('nota');
   const needPay = !e.payMethod || ['pix', 'debito', 'boleto', 'outro'].includes(e.payMethod);
-  if (needPay && !slots.includes('pagamento')) f.push('pagamento');
+  if (needPay && !slots.includes('pagamento') && !e.semComp) f.push('pagamento');
   return f;
 }
 const pendentes = () => S.entries.filter(e => faltando(e).length);
@@ -277,7 +277,7 @@ function renderHome() {
     <h1>Finanças</h1>
   </header>
   ${accountCard()}
-  <div class="quick"><a class="chip" href="#lancamentos">≡ Lançamentos</a><a class="chip" href="#gastos">◔ Gastos</a><a class="chip" href="#calendario">▦ Calendário</a><a class="chip" href="#relatorios">▥ Relatórios</a></div>
+  <div class="quick"><a class="chip" href="#lancamentos">≡ Lançamentos</a><a class="chip" href="#gastos">◔ Gastos</a><a class="chip" href="#calendario">▦ Calendário</a><a class="chip" href="#relatorios">▥ Relatórios</a><a class="chip" href="#casal">👫 Casal</a></div>
   ${monthNav(S.month, 'home-month')}
   <section class="cards3">
     <div class="card stat in"><span>Entrou</span><b>${money(r.in)}</b></div>
@@ -315,7 +315,7 @@ function entryRow(e) {
   return `<button class="row" data-action="edit-entry" data-id="${e.id}">
     <span class="dir ${e.type}">${e.type === 'in' ? '▲' : '▼'}</span>
     <span class="row-main"><b>${esc(tituloDe(e))}</b><small>${fmtDate(e.date)} · <span class="badge nat-${nat}">${NATUREZAS[nat].short}</span>${e.payMethod === 'credito' ? (ehParcelado(e) ? ` · <span class="badge">${e.parcelas}x</span>` : e.cardStatus === 'paga' ? ' · <span class="badge">fatura paga</span>' : e.pagParc ? ` · <span class="badge nat-revisar">falta ${money(restanteCompra(e))}</span>` : ' · <span class="badge nat-revisar">na fatura</span>') : e.payMethod === 'folha' ? (e.folhaStatus === 'descontado' ? ' · <span class="badge">descontado</span>' : ' · <span class="badge nat-revisar">a descontar</span>') : e.payMethod ? ' · ' + esc(pagDe(e.payMethod)?.label || '') : ''}${e.eventId ? ' · ' + esc(S.events.find(v => v.id === e.eventId)?.name || '') : ''}</small></span>
-    <span class="row-end"><b class="${e.type}">${e.type === 'in' ? '+' : '−'}${money(e.amount)}</b><small class="${f ? 'miss' : 'ok'}">${f ? 'falta comprovante' : e.semNota && !n ? 'sem nota' : '📎 ' + n}</small></span>
+    <span class="row-end"><b class="${e.type}">${e.type === 'in' ? '+' : '−'}${money(e.amount)}</b><small class="${f ? 'miss' : 'ok'}">${f ? 'falta comprovante' : (e.semNota || e.semComp) && !n ? 'sem comprovante (antigo)' : '📎 ' + n}</small></span>
   </button>`;
 }
 
@@ -442,6 +442,64 @@ function renderReports() {
   `;
 }
 
+/* ---------- Visão do casal (finanças dos dois) ---------- */
+async function carregarCasal(forcar) {
+  if (S.casalCarregando || (!forcar && S.casal && Date.now() - S.casal.at < 60000)) return;
+  if (!driveReady()) { S.casal = { at: Date.now(), erro: 'Configure o Drive em Mais › Configurações.' }; return rerender(); }
+  S.casalCarregando = true;
+  try {
+    if (setting('dirty')) await syncNow(true);
+    const r = await scriptCall('getDataCasal');
+    let entries = [], account = null;
+    if (r.data) { const d = JSON.parse(r.data); entries = (Array.isArray(d.entries) ? d.entries : []).slice(0, 50000).map(e => { const n = Number(e.attachments) || 0; const c = cleanRec('entries', { ...e, attachments: [] }); if (c) c.nAnexos = n; return c; }).filter(Boolean); account = cleanAccount(d.account); }
+    S.casal = { at: Date.now(), nome: r.nome || (CFG.owner === 'Henrique' ? 'Paula' : 'Henrique'), entries, account, motivo: r.motivo || null, quando: r.data ? JSON.parse(r.data).exportedAt : null };
+  } catch (e) { S.casal = { at: Date.now(), erro: e.message.includes('desconhecida') ? 'O servidor ainda não foi atualizado.' : 'Não consegui buscar agora: ' + e.message }; }
+  finally { S.casalCarregando = false; if (location.hash === '#casal' && !$('#sheet').classList.contains('open')) rerender(); }
+}
+function renderCasal() {
+  const eu = CFG.owner, c = S.casal;
+  if (!c) { carregarCasal(); return `<h2 class="title">Finanças do casal</h2><div class="card"><p class="muted">Buscando as finanças de ${eu === 'Henrique' ? 'Paula' : 'Henrique'}…</p></div>`; }
+  if (Date.now() - c.at > 60000) carregarCasal();
+  const outro = c.nome || (eu === 'Henrique' ? 'Paula' : 'Henrique');
+  const topo = `<h2 class="title">Finanças do casal</h2>`;
+  if (c.erro) return topo + `<div class="card"><p>${esc(c.erro)}</p><button class="btn full" data-action="casal-recarregar">Tentar de novo</button></div>`;
+  if (!c.entries.length && c.motivo) return topo + `<div class="card"><p>${c.motivo === 'voce' ? 'Você desligou o compartilhamento em Configurações.' : c.motivo === 'outro' ? `${esc(outro)} desligou o compartilhamento das finanças.` : `${esc(outro)} ainda não tem lançamentos salvos no Drive.`}</p></div>`;
+  const m = S.month, doMes = l => l.filter(e => monthKey(e.date) === m);
+  const pessoas = [{ nome: eu, list: S.entries, acc: getAcc(), meu: true }, { nome: outro, list: c.entries, acc: c.account, meu: false }];
+  for (const p of pessoas) { p.mes = doMes(p.list); p.r = resumo(p.mes); p.conta = p.acc ? computeAccount(today(), p.acc, p.list) : null; p.fatura = p.list.filter(e => e.type === 'out' && e.payMethod === 'credito' && !ehParcelado(e) && e.cardStatus !== 'paga').reduce((s, e) => s + restanteCompra(e), 0); }
+  const aba = S.casalAba || 'nos';
+  const sel = aba === 'nos' ? pessoas : pessoas.filter(p => (aba === 'eu') === p.meu);
+  const tot = k => sel.reduce((s, p) => s + p.r[k], 0);
+  const contaTot = sel.filter(p => p.conta).reduce((s, p) => s + p.conta.balance, 0), faturaTot = sel.reduce((s, p) => s + p.fatura, 0);
+  // tabelas
+  const porCat = {}, porOrig = {};
+  for (const [i, p] of pessoas.entries()) for (const e of p.mes) {
+    if (e.type === 'out') { if (categoriaDe(e.category)?.noSoma || ehParcelado(e)) continue; (porCat[e.category] ||= [0, 0])[i] += e.amount; }
+    else (porOrig[e.origin] ||= [0, 0])[i] += e.amount;
+  }
+  const tabela = (titulo, obj, rotulo) => { const linhas = Object.entries(obj).sort((a, b) => (b[1][0] + b[1][1]) - (a[1][0] + a[1][1])); const t0 = linhas.reduce((s, l) => s + l[1][0], 0), t1 = linhas.reduce((s, l) => s + l[1][1], 0);
+    return `<section class="card"><h3>${titulo}</h3>${linhas.length ? `<table class="tab-casal"><thead><tr><th></th><th>${esc(eu)}</th><th>${esc(outro)}</th><th>Juntos</th></tr></thead><tbody>${linhas.map(([k, v]) => `<tr><td>${esc(rotulo(k))}</td><td>${v[0] ? money(v[0]) : '—'}</td><td>${v[1] ? money(v[1]) : '—'}</td><td><b>${money(v[0] + v[1])}</b></td></tr>`).join('')}</tbody><tfoot><tr><td>Total</td><td>${money(t0)}</td><td>${money(t1)}</td><td><b>${money(t0 + t1)}</b></td></tr></tfoot></table>` : '<p class="muted small">Nada neste mês.</p>'}</section>`; };
+  const lista = sel.flatMap(p => p.mes.map(e => ({ e, p }))).sort((a, b) => b.e.date.localeCompare(a.e.date));
+  return topo + `
+  <div class="chips wrap"><button class="chip ${aba === 'nos' ? 'on' : ''}" data-action="casal-aba" data-k="nos">Nós dois</button><button class="chip ${aba === 'eu' ? 'on' : ''}" data-action="casal-aba" data-k="eu">${esc(eu)}</button><button class="chip ${aba === 'outro' ? 'on' : ''}" data-action="casal-aba" data-k="outro">${esc(outro)}</button></div>
+  ${monthNav(m, 'home-month')}
+  <section class="cards3">
+    <div class="card stat in"><span>Entrou</span><b>${money(tot('in'))}</b></div>
+    <div class="card stat out"><span>Saiu</span><b>${money(tot('out'))}</b></div>
+    <div class="card stat"><span>Sobrou</span><b>${money(tot('in') - tot('out'))}</b></div>
+  </section>
+  <section class="card"><h3>Dinheiro agora</h3>
+    ${sel.map(p => `<div class="casal-linha"><span>${esc(p.nome)}</span><span>${p.conta ? `conta ${money(p.conta.balance)}` : '<span class="muted">conta não informada</span>'}${p.fatura ? ` · fatura em aberto ${money(p.fatura)}` : ''}</span></div>`).join('')}
+    ${sel.length > 1 ? `<div class="casal-linha total"><span>Juntos</span><span>conta ${money(contaTot)}${faturaTot ? ` · fatura ${money(faturaTot)} · livre ${money(contaTot - faturaTot)}` : ''}</span></div>` : ''}
+  </section>
+  ${aba === 'nos' ? `<section class="card"><h3>Cada um no mês</h3><table class="tab-casal"><thead><tr><th></th><th>Entrou</th><th>Saiu</th><th>Sobrou</th></tr></thead><tbody>${pessoas.map(p => `<tr><td>${esc(p.nome)}</td><td>${money(p.r.in)}</td><td>${money(p.r.out)}</td><td><b>${money(p.r.in - p.r.out)}</b></td></tr>`).join('')}</tbody></table></section>
+  ${tabela('Para onde foi o dinheiro', porCat, k => categoriaDe(k)?.label || k)}
+  ${tabela('De onde veio o dinheiro', porOrig, k => origemDe(k)?.label || k)}` : ''}
+  <section class="card"><h3>Lançamentos do mês${aba === 'nos' ? ' (dos dois)' : ''}</h3>
+    ${lista.length ? lista.slice(0, 300).map(({ e, p }) => `<div class="row ${p.meu ? '' : 'so-ver'}" ${p.meu ? `data-action="edit-entry" data-id="${e.id}" role="button"` : ''}><span class="dir ${e.type}">${e.type === 'in' ? '▲' : '▼'}</span><span class="row-main"><b>${esc(tituloDe(e))}</b><small>${fmtDate(e.date)} · <span class="badge">${esc(p.nome)}</span>${e.payMethod ? ' · ' + esc(pagDe(e.payMethod)?.label || '') : ''}</small></span><span class="row-end"><b class="${e.type}">${e.type === 'in' ? '+' : '−'}${money(e.amount)}</b></span></div>`).join('') : '<p class="muted small">Nenhum lançamento neste mês.</p>'}
+  </section>
+  <p class="muted small center">${esc(outro)}: atualizado ${c.quando ? new Date(c.quando).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'} · <button class="link" data-action="casal-recarregar">atualizar agora</button></p>`;
+}
 function renderConfig() {
 
   const pend = pendingUploads();
@@ -452,6 +510,11 @@ function renderConfig() {
     <h3>Segurança</h3>
     <p class="muted small">Você entrou como <b>${esc(CFG.owner)}</b>. O app pede a senha sempre que abre e depois de 2 minutos fora dele. A senha não pode ser trocada pelo app.</p>
     <button class="btn ghost full" data-action="logout">Sair / trocar de usuário</button>
+  </section>
+  <section class="card">
+    <h3>Finanças do casal</h3>
+    <label class="check-row"><input type="checkbox" data-input="compartilhar" ${setting('compartilhar') !== '0' ? 'checked' : ''}><span>Mostrar minhas finanças para ${CFG.owner === 'Henrique' ? 'Paula' : 'Henrique'} na visão do casal</span></label>
+    <p class="muted small">Só lançamentos, valores e saldo. Fotos de comprovantes e documentos continuam só seus. Se um dos dois desligar, a visão do casal fica desligada para os dois.</p>
   </section>
   <section class="card">
     <h3>Google Drive</h3>
@@ -516,10 +579,10 @@ function fluxoConta(e) {
   return [{ date: e.date, v: -e.amount }];
 }
 function irPorIdade(d) { return d <= 180 ? 22.5 : d <= 360 ? 20 : d <= 720 ? 17.5 : 15; }
-function computeAccount(until) {
-  const acc = getAcc(); if (!acc) return null;
+function computeAccount(until, acc = getAcc(), entries = S.entries) {
+  if (!acc) return null;
   const flows = {};
-  for (const e of S.entries) for (const f of fluxoConta(e)) {
+  for (const e of entries) for (const f of fluxoConta(e)) {
     if (f.date > acc.startDate || (f.date === acc.startDate && (e.createdAt || 0) > acc.setAt)) (flows[f.date] ||= []).push(f.v);
   }
   for (const x of acc.adjustments) (flows[x.date] ||= []).push(x.amount);
@@ -691,7 +754,7 @@ function closeSheet() { $('#sheet').classList.remove('open'); document.body.clas
 let F = null; // estado do formulário aberto
 
 function newEntryState(over = {}) {
-  return { id: null, type: 'in', amount: '', date: today(), origin: '', category: '', motivo: '', paraQue: '', eventId: '', nfce: null, semNota: false, foraConta: false, payMethod: '', attachments: [], pending: [], removed: [], folhaSel: null, novos: [], parcelas: '1', jaPagas: '0', fatSel: null, ...over };
+  return { id: null, type: 'in', amount: '', date: today(), origin: '', category: '', motivo: '', paraQue: '', eventId: '', nfce: null, semNota: false, semComp: false, foraConta: false, payMethod: '', attachments: [], pending: [], removed: [], folhaSel: null, novos: [], parcelas: '1', jaPagas: '0', fatSel: null, ...over };
 }
 function openEntry(id, preset = {}) {
   if (id) {
@@ -774,12 +837,12 @@ function drawEntry() {
   <label class="field"><span>Evento</span><select data-input="f" data-k="eventId"><option value="">Nenhum</option>${S.events.map(v => `<option value="${v.id}" ${F.eventId === v.id ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}<option value="__new">+ Criar novo evento…</option></select></label>
   ${contaChipHTML()}
   <h3 class="section">Comprovantes</h3>
-  ${isIn ? slotHTML('comprovante', 'Comprovante do recebimento') : `
+  ${isIn ? slotHTML('comprovante', 'Comprovante do recebimento') + semCompHTML('comprovante') : `
     ${slotHTML('nota', 'Nota fiscal / cupom', `<button class="btn small ghost" data-action="scan-qr">▦ QR do cupom</button>`)}
     ${!F.nfce && !slotFiles('nota').length && !categoriaDe(F.category)?.noNota ? `<button class="chip sem-nota ${F.semNota ? 'on' : ''}" data-action="sem-nota">${F.semNota ? '✓ ' : ''}Não tenho a nota (perdi / não peguei)</button>
       ${F.semNota ? `<p class="hint ${categoriaDe(F.category)?.cpf ? 'warn' : 'info'}">${categoriaDe(F.category)?.cpf ? 'Sem nota ou recibo com CPF, essa despesa não pode ser deduzida no Imposto de Renda. Se puder, peça a 2ª via ao médico, clínica ou escola.' : 'Ok, sai da lista de pendentes e fica marcado como "sem nota". Se achar a nota depois, é só anexar.'}</p>` : ''}` : ''}
     ${F.nfce ? `<div class="nfce"><b>Nota eletrônica registrada</b><small>Chave ${esc(F.nfce.chave || '')}</small>${F.nfce.url ? `<a href="${esc(F.nfce.url)}" target="_blank" rel="noopener">Consultar na Sefaz</a>` : ''}<button class="link" data-action="rm-nfce">remover</button></div>` : ''}
-    ${F.payMethod === 'folha' ? '' : slotHTML('pagamento', ['credito', 'dinheiro'].includes(F.payMethod) ? 'Comprovante do pagamento (opcional)' : 'Comprovante do pagamento')}
+    ${F.payMethod === 'folha' ? '' : slotHTML('pagamento', ['credito', 'dinheiro'].includes(F.payMethod) ? 'Comprovante do pagamento (opcional)' : 'Comprovante do pagamento') + semCompHTML('pagamento')}
   `}
   <p class="muted small">Pode descartar a partir de ${fmtDate(descarteDe(F.date || today()))} (regra de 5 anos da Receita, com folga).</p>
   <div class="sheet-actions">
@@ -802,6 +865,13 @@ function initFatura() {
   F.fatSel = new Set(F.id ? S.entries.filter(x => x.faturaId === F.id).map(x => x.id) : []); void fim;
   F.fatParc = {}; if (F.id) for (const x of S.entries) if (x.pagParc?.[F.id]) F.fatParc[x.id] = x.pagParc[F.id];
   if (!F.id && !F.amount) F.amount = fatValorTxt();
+  if (F.id) { const v = parseMoney(F.amount); F.fatAlvo = v > 0 ? v : null; }
+}
+// lançamento antigo (anterior ao saldo da conta): permite dizer que não tem mais o comprovante
+function antigoF() { const acc = getAcc(); return !!F.foraConta || !!(acc && F.date && F.date < acc.startDate) || !!(!acc && F.date && F.date < isoDate(new Date(Date.now() - 30 * 864e5))); }
+function semCompHTML(slot) {
+  if (!antigoF() || slotFiles(slot).length) return '';
+  return `<button class="chip sem-nota ${F.semComp ? 'on' : ''}" data-action="sem-comp">${F.semComp ? '✓ ' : ''}Não tenho mais o comprovante (lançamento antigo)</button>`;
 }
 function contaChipHTML() {
   const acc = getAcc(); if (!acc || F.payMethod === 'credito' || F.payMethod === 'dinheiro') return '';
@@ -827,6 +897,14 @@ function fatMarcar(id, marcar) {
   if (rest <= cabe) F.fatSel.add(id);
   else { F.fatParc[id] = cabe; toast(`${tituloDe(x)}: ficou parcial, paga ${money(cabe)} e falta ${money(rest - cabe)}`, 3500); }
 }
+// encaixa as compras marcadas no valor pago: das mais antigas para as mais novas; a que passar vira parcial
+function fatAjustar() {
+  const alvo = parseMoney(F.amount); if (!(alvo > 0)) return;
+  const marcadas = faturaCandidates().filter(x => F.fatSel.has(x.id) || x.id in F.fatParc);
+  F.fatSel = new Set(); F.fatParc = {}; F.fatAlvo = alvo; let resta = alvo, fora = 0;
+  for (const x of marcadas) { const r = restanteCompra(x, F.id); if (resta <= 0) { fora++; continue; } if (r <= resta) { F.fatSel.add(x.id); resta -= r; } else { F.fatParc[x.id] = resta; resta = 0; } }
+  toast(`Ajustado: ${F.fatSel.size} quitada(s)${Object.keys(F.fatParc).length ? ', 1 parcial' : ''}${fora ? `, ${fora} ficam para a próxima` : ''}.`, 4000);
+}
 function fatSugerir() {
   const alvo = F.fatAlvo; if (!alvo) return toast('Digite primeiro quanto vai pagar no campo Valor.');
   const c = faturaCandidates().map(x => ({ id: x.id, v: restanteCompra(x, F.id) })).filter(x => x.v > 0);
@@ -846,7 +924,7 @@ function fatValorTxt() { const v = fatTotal(); return v ? (v / 100).toFixed(2).r
 function faturaSumHTML() {
   const sel = fatTotal();
   const v = parseMoney(F.amount) || 0, dif = v - sel;
-  if (F.fatAlvo) return `<div class="folha-sum"><span>Marcado: <b>${money(sel)}</b> de ${money(F.fatAlvo)}</span><span>${dif === 0 ? 'Fecha certinho ✓' : dif > 0 ? `Faltam ${money(dif)}: marque mais compras ou toque em Sugerir` : `Passou ${money(-dif)} do valor`}</span>
+  if (F.fatAlvo) return `<div class="folha-sum"><span>Marcado: <b>${money(sel)}</b> de ${money(F.fatAlvo)}</span><span>${dif === 0 ? 'Fecha certinho ✓' : dif > 0 ? `Faltam ${money(dif)}: marque mais compras ou toque em Sugerir` : `<b class="out">As compras marcadas passam ${money(-dif)} do valor pago</b>`}</span>${dif < 0 ? `<button class="btn small primary" data-action="fat-ajustar">Ajustar: quitar as mais antigas e a última fica parcial</button>` : ''}
     <div class="chips wrap"><button class="chip on" data-action="fat-sugerir">✨ Sugerir compras para ${money(F.fatAlvo)}</button><button class="chip" data-action="fat-alvo-off">Usar a soma das marcadas</button></div></div>`;
   return `<div class="folha-sum"><span>Compras marcadas: <b>${money(sel)}</b></span>${v ? `<span>${dif === 0 ? 'Bate certinho com a fatura ✓' : dif > 0 ? `Fatura veio ${money(dif)} a mais (juros, anuidade ou compra não lançada)` : `Fatura veio ${money(-dif)} a menos (estorno ou compra que fica para a próxima)`}</span>` : ''}</div>`;
 }
@@ -935,6 +1013,10 @@ async function saveEntry() {
   if (!F.date) return toast('Informe a data.');
   if (F.type === 'in' && !F.origin) return toast('Escolha de onde veio o dinheiro.');
   if (F.type === 'out' && !F.category) return toast('Escolha com o que foi.');
+  if (F.type === 'out' && F.category === 'fatura' && F.fatSel && amount < fatTotal()) {
+    F.fatAlvo = amount; const fs = $('#fat-sum'); if (fs) { fs.innerHTML = faturaSumHTML(); fs.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+    return toast(`O valor pago (${money(amount)}) não cobre as compras marcadas (${money(fatTotal())}). Toque em Ajustar ou desmarque alguma.`, 5000);
+  }
   for (const id of F.removed) await deleteFile(id);
   const atts = F.attachments.filter(a => !F.removed.includes(a.id));
   for (const p of F.pending) { const meta = await saveFile(p.blob, p.name); atts.push({ ...meta, slot: p.slot }); URL.revokeObjectURL(p.url); }
@@ -945,6 +1027,7 @@ async function saveEntry() {
     motivo: F.motivo.trim(), paraQue: F.paraQue.trim(), eventId: F.eventId || null,
     nfce: F.type === 'out' ? F.nfce : null, attachments: atts,
     foraConta: !!F.foraConta,
+    semComp: !!F.semComp && antigoF() && !atts.some(a => a.slot === (F.type === 'in' ? 'comprovante' : 'pagamento')),
     semNota: F.type === 'out' && !!F.semNota && !F.nfce && !atts.some(a => a.slot === 'nota'),
     payMethod: F.type === 'out' ? (F.payMethod || null) : null,
     discardAfter: descarteDe(F.date), createdAt: old?.createdAt || Date.now(), updatedAt: Date.now(),
@@ -1329,7 +1412,7 @@ function cleanRec(store, r) {
     r.folhaStatus = r.payMethod === 'folha' ? (r.folhaStatus === 'descontado' ? 'descontado' : 'pendente') : undefined;
     r.paidBy = r.payMethod === 'folha' && okId(r.paidBy) ? r.paidBy : null;
     r.paidDate = r.payMethod === 'folha' && okDate(r.paidDate) ? r.paidDate : null;
-    r.semNota = r.semNota === true; r.foraConta = r.foraConta === true;
+    r.semNota = r.semNota === true; r.semComp = r.semComp === true; r.foraConta = r.foraConta === true;
     r.nfce = r.nfce ? { chave: String(r.nfce.chave || '').replace(/\D/g, '').slice(0, 44), url: /^https?:\/\//i.test(r.nfce.url || '') ? String(r.nfce.url).slice(0, 500) : '' } : null;
   } else {
     if (r.date && !okDate(r.date)) r.date = '';
@@ -1432,7 +1515,7 @@ async function makeThumb(blob) {
 }
 function enrichedData() {
   const entries = S.entries.map(e => ({ ...e, label: (e.type === 'in' ? origemDe(e.origin)?.label : categoriaDe(e.category)?.label) + (e.payMethod ? ' · ' + payText(e) : ''), natureza: NATUREZAS[natDe(e)].label }));
-  return { app: 'cofre-comprovantes', owner: CFG.owner, version: 3, exportedAt: new Date().toISOString(), entries, events: S.events, docs: S.docs, account: getAcc(), deleted: lapides() };
+  return { app: 'cofre-comprovantes', owner: CFG.owner, version: 3, exportedAt: new Date().toISOString(), entries, events: S.events, docs: S.docs, account: getAcc(), deleted: lapides(), compartilhar: setting('compartilhar') !== '0' };
 }
 async function syncNow(silent = true) {
   if (!driveReady()) { if (!silent) toast('Configure o Drive em Mais › Configurações.'); return; }
@@ -1690,11 +1773,15 @@ document.addEventListener('click', async ev => {
     case 'share-tipo': if (S.share) { S.share.tipo = d.k; d.k === 'in' ? fimShare() : perguntaShare(); } break;
     case 'share-slot': if (S.share) { S.share.files[S.share.i].slot = d.k; S.share.i++; S.share.i >= S.share.files.length ? fimShare() : perguntaShare(); } break;
     case 'share-cancel': if (S.share) { S.share.files.forEach(f => URL.revokeObjectURL(f.url)); S.share = null; } closeSheet(); toast('Arquivo descartado.'); break;
+    case 'casal-aba': S.casalAba = d.k; rerender(); break;
+    case 'casal-recarregar': S.casal = null; carregarCasal(true); rerender(); break;
     case 'fat-todas': { const c = faturaCandidates(), todas = c.every(x => F.fatSel.has(x.id)); F.fatSel = new Set(); F.fatParc = {}; if (!todas) for (const x of c) if (fatMarcar(x.id, true) === 'cheio') break; fatAtualizar(); redesenharMantendo(); break; }
+    case 'fat-ajustar': { fatAjustar(); redesenharMantendo(); break; }
     case 'fat-sugerir': { fatSugerir(); redesenharMantendo(); break; }
     case 'fat-alvo-off': { F.fatAlvo = null; fatAtualizar(); drawEntry(); break; }
     case 'fat-parc': { const id = d.id; if (id in F.fatParc) delete F.fatParc[id]; else { F.fatParc[id] = 0; F.fatSel.delete(id); } if (!F.fatAlvo) F.amount = fatValorTxt(); drawEntry(); setTimeout(() => $(`[data-input=fat-parc][data-id="${id}"]`)?.focus(), 50); break; }
     case 'fora-conta': F.foraConta = !F.foraConta; drawEntry(); break;
+    case 'sem-comp': F.semComp = !F.semComp; drawEntry(); break;
     case 'sem-nota': F.semNota = !F.semNota; drawEntry(); break;
     case 'close-sheet': closeSheet(); break;
     case 'f-type': {
@@ -1769,6 +1856,7 @@ document.addEventListener('input', ev => {
 document.addEventListener('change', async ev => {
   const el = ev.target, k = el.dataset.input; if (!k) return;
   if (await portalInput(k, el)) return;
+  if (k === 'compartilhar') { setting('compartilhar', el.checked ? null : '0'); markDirty(); S.casal = null; toast(el.checked ? 'Compartilhando ✓' : 'Visão do casal desligada'); return; }
   if (k === 'f' && el.dataset.k === 'eventId' && el.value === '__new') { el.value = F.eventId || ''; openEventForm(null); return; }
   if (k === 'f' && F) { F[el.dataset.k] = el.value; if (F.kind === 'entry' && ['eventId', 'amount', 'date'].includes(el.dataset.k)) { const w = $('#warns'); if (w) w.innerHTML = entryWarnings().map(([t, m]) => `<p class="hint ${t}">${esc(m)}</p>`).join(''); } }
   if (k === 'f-check') { F[el.dataset.k] = el.checked; if (F.kind === 'doc') drawDoc(); }
