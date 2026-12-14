@@ -489,6 +489,7 @@ function cleanAccount(a) {
     ir: [0, 15, 17.5, 20, 22.5].includes(Number(a.ir)) ? Number(a.ir) : 22.5,
     rates: (Array.isArray(a.rates) ? a.rates : []).filter(r => r && okDate(r.from) && Number.isFinite(r.cdi)).map(r => ({ from: r.from, cdi: Math.min(100, Math.max(0, r.cdi)) })),
     adjustments: (Array.isArray(a.adjustments) ? a.adjustments : []).filter(x => x && okId(x.id) && okDate(x.date) && Number.isFinite(x.amount)).map(x => ({ id: x.id, date: x.date, amount: Math.round(x.amount), motivo: String(x.motivo || '').slice(0, 60), real: Math.round(Number(x.real) || 0), at: Number(x.at) || 0 })),
+    lastCheck: Number(a.lastCheck) || 0, snooze: Number(a.snooze) || 0,
     updatedAt: Number(a.updatedAt) || 0,
   };
 }
@@ -509,6 +510,7 @@ function fluxoConta(e) {
   if (e.payMethod === 'folha') return e.folhaStatus === 'descontado' && e.paidDate ? [{ date: e.paidDate, v: -e.amount }] : [];
   return [{ date: e.date, v: -e.amount }];
 }
+function irPorIdade(d) { return d <= 180 ? 22.5 : d <= 360 ? 20 : d <= 720 ? 17.5 : 15; }
 function computeAccount(until) {
   const acc = getAcc(); if (!acc) return null;
   const flows = {};
@@ -516,28 +518,54 @@ function computeAccount(until) {
     if (f.date > acc.startDate || (f.date === acc.startDate && (e.createdAt || 0) > acc.setAt)) (flows[f.date] ||= []).push(f.v);
   }
   for (const x of acc.adjustments) (flows[x.date] ||= []).push(x.amount);
-  let bal = acc.startBalance, rendTotal = 0; const byMonth = {};
+  // Cada depósito vira um "lote" com sua própria idade: o IR cai sozinho (22,5% → 20% → 17,5% → 15%)
+  // conforme o tempo de cada lote; saques consomem os lotes mais antigos primeiro.
+  let rendTotal = 0; const byMonth = {}, isento = Number(acc.ir) === 0;
+  const idadeIni = ({ 22.5: 0, 20: 181, 17.5: 361, 15: 721 })[acc.ir] ?? 0;
+  const lotes = [{ t: -idadeIni, v: acc.startBalance }];
+  const mover = (t, v) => {
+    if (v > 0) { const ult = lotes[lotes.length - 1]; if (ult && ult.v < 0) { const c = Math.min(v, -ult.v); ult.v += c; v -= c; if (ult.v === 0) lotes.pop(); } if (v > 0) lotes.push({ t, v }); return; }
+    let falta = -v;
+    while (falta > 0 && lotes.length && lotes[0].v > 0) { const c = Math.min(falta, lotes[0].v); lotes[0].v -= c; falta -= c; if (lotes[0].v <= 1e-9) lotes.shift(); }
+    if (falta > 0) { const ult = lotes[lotes.length - 1]; if (ult && ult.v < 0) ult.v -= falta; else lotes.push({ t, v: -falta }); }
+  };
   const [y0, m0, d0] = acc.startDate.split('-').map(Number);
-  for (let dt = new Date(y0, m0 - 1, d0); ; dt.setDate(dt.getDate() + 1)) {
+  let n = 0;
+  for (let dt = new Date(y0, m0 - 1, d0); ; dt.setDate(dt.getDate() + 1), n++) {
     const ds = isoDate(dt); if (ds > until) break;
     const mk = ds.slice(0, 7); byMonth[mk] ||= { rend: 0, adj: 0 };
-    if (ds > acc.startDate && diaUtil(ds) && bal > 0) {
+    if (ds > acc.startDate && diaUtil(ds)) {
       const fator = Math.pow(1 + cdiEm(acc, ds) / 100, 1 / 252) - 1;
-      const y = bal * fator * acc.pct / 100 * (1 - (acc.ir ?? 22.5) / 100); bal += y; rendTotal += y; byMonth[mk].rend += y;
+      for (const l of lotes) if (l.v > 0) {
+        const y = l.v * fator * acc.pct / 100 * (1 - (isento ? 0 : irPorIdade(n - l.t)) / 100);
+        l.v += y; rendTotal += y; byMonth[mk].rend += y;
+      }
     }
-    for (const v of flows[ds] || []) bal += v;
+    for (const v of flows[ds] || []) mover(n, v);
   }
+  const bal = lotes.reduce((a, l) => a + l.v, 0);
+  const irHoje = isento ? 0 : (lotes.find(l => l.v > 0) ? irPorIdade(n - 1 - lotes.find(l => l.v > 0).t) : 22.5);
   for (const x of acc.adjustments) if (byMonth[x.date.slice(0, 7)]) byMonth[x.date.slice(0, 7)].adj += x.amount;
-  return { balance: Math.round(bal), rendTotal: Math.round(rendTotal), byMonth };
+  return { balance: Math.round(bal), rendTotal: Math.round(rendTotal), byMonth, irHoje };
 }
 function accountCard() {
   const acc = getAcc();
   if (!acc) return `<button class="card acc-card empty-acc" data-action="acc-open"><b>💰 Informe o saldo atual da sua conta</b><span>O app passa a acompanhar o saldo e o rendimento do CDI</span></button>`;
   const c = computeAccount(today()); const rm = c.byMonth[today().slice(0, 7)]?.rend || 0;
-  return `<section class="card acc-card">
+  const ultimo = acc.lastCheck || acc.setAt || 0, SEMANA = 7 * 864e5;
+  const pedir = ultimo && Date.now() - ultimo >= SEMANA && Date.now() >= (acc.snooze || 0);
+  const conferir = pedir ? `<section class="card acc-check">
+    <b>🔎 Conferência da semana</b>
+    <span class="muted small">O app calcula ${money(c.balance)}. Abre o app do banco: está igual?</span>
+    <div class="chips wrap">
+      <button class="chip" data-action="acc-check-ok">✓ Está correto</button>
+      <button class="chip" data-action="acc-check-later">⏰ Me lembre depois</button>
+      <button class="chip on" data-action="acc-adjust">🛠 Arrumar agora</button>
+    </div></section>` : '';
+  return conferir + `<section class="card acc-card">
     <div class="acc-top"><span>Saldo em conta · ${esc(acc.name)}</span><button class="icon-btn small" data-action="acc-open" aria-label="Configurar conta">⚙</button></div>
     <b class="acc-bal">${money(c.balance)}</b>
-    <small class="muted">rendeu ≈ ${money(Math.round(rm))} este mês · ${acc.pct}% do CDI · já sem IR · estimado</small>
+    <small class="muted">rendeu ≈ ${money(Math.round(rm))} este mês · ${acc.pct}% do CDI · ${c.irHoje ? `IR ${String(c.irHoje).replace(".", ",")}% já descontado` : "sem IR"} · estimado</small>
     <button class="btn ghost full small" data-action="acc-adjust">Conferir com o banco / corrigir</button>
   </section>`;
 }
@@ -553,8 +581,8 @@ function openAccount() {
          <p class="hint info">Digite o saldo que aparece hoje no app do banco. Os lançamentos que você fizer daqui para frente vão somando e diminuindo desse valor.</p>`}
     <label class="field"><span>Rende quanto % do CDI?</span><input inputmode="decimal" value="${esc(F.pct)}" data-input="f" data-k="pct"></label>
     <p class="hint info">Mercado Pago: a conta rende 100% do CDI e, com Meli+ ou entrando R$ 1.000 no mês, 105%. O rendimento só acontece em dias úteis (fim de semana e feriado não rendem).</p>
-    <div class="field"><span>Imposto de Renda já descontado no rendimento</span><div class="chips wrap">${[[22.5, '22,5% (até 6 meses)'], [20, '20% (até 1 ano)'], [17.5, '17,5% (até 2 anos)'], [15, '15% (mais de 2 anos)'], [0, 'Sem IR (bruto)']].map(([v, l]) => `<button class="chip ${Number(F.ir) === v ? 'on' : ''}" data-action="acc-ir" data-k="${v}">${l}</button>`).join('')}</div></div>
-    <p class="hint info">O Mercado Pago mostra o rendimento já sem o IR. A alíquota cai com o tempo que o dinheiro fica aplicado: 22,5% nos primeiros 6 meses, depois 20%, 17,5% e 15%.</p>
+    <div class="field"><span>O saldo inicial já estava aplicado há</span><div class="chips wrap">${[[22.5, 'menos de 6 meses'], [20, '6 meses a 1 ano'], [17.5, '1 a 2 anos'], [15, 'mais de 2 anos'], [0, 'Não paga IR']].map(([v, l]) => `<button class="chip ${Number(F.ir) === v ? 'on' : ''}" data-action="acc-ir" data-k="${v}">${l}</button>`).join('')}</div></div>
+    <p class="hint info">O rendimento já sai sem o IR, como o banco mostra. O app ajusta sozinho: cada depósito começa em 22,5% e cai para 20%, 17,5% e 15% conforme o tempo aplicado; saques saem do dinheiro mais antigo.</p>
     <label class="field"><span>CDI atual (% ao ano)</span><input inputmode="decimal" value="${esc(F.cdi)}" data-input="f" data-k="cdi"></label>
     <p class="muted small">O CDI muda quando o Banco Central mexe nos juros (a cada 45 dias, mais ou menos). Quando mudar, atualize aqui: o app usa o valor novo só daqui para frente.</p>
     ${acc && acc.adjustments.length ? `<h3 class="section">Correções feitas</h3>${acc.adjustments.slice().reverse().map(x => `<div class="row"><span class="row-main"><b>${esc(x.motivo || 'Correção')}</b><small>${fmtDate(x.date)} · banco mostrava ${money(x.real)}</small></span><b class="${x.amount >= 0 ? 'in' : 'out'}">${x.amount >= 0 ? '+' : '−'}${money(Math.abs(x.amount))}</b><button class="x-inline" data-action="acc-adj-del" data-id="${x.id}" aria-label="Desfazer correção">×</button></div>`).join('')}` : ''}
@@ -593,8 +621,8 @@ function openAdjust() {
 function saveAdjust() {
   const real = parseMoney(F.real); if (isNaN(real) || F.real === '') return toast('Informe o saldo do banco.');
   const acc = getAcc(); const diff = real - computeAccount(today()).balance;
-  if (diff === 0) { closeSheet(); return toast('Já está batendo certinho ✓'); }
-  acc.adjustments.push({ id: uid(), date: today(), amount: diff, motivo: F.motivo, real, at: Date.now() }); acc.updatedAt = Date.now(); setAcc(acc);
+  if (diff === 0) { acc.lastCheck = Date.now(); acc.snooze = 0; acc.updatedAt = Date.now(); setAcc(acc); closeSheet(); rerender(); return toast('Já está batendo certinho ✓'); }
+  acc.adjustments.push({ id: uid(), date: today(), amount: diff, motivo: F.motivo, real, at: Date.now() }); acc.lastCheck = Date.now(); acc.snooze = 0; acc.updatedAt = Date.now(); setAcc(acc);
   closeSheet(); rerender(); toast(`Correção de ${diff > 0 ? '+' : '−'}${money(Math.abs(diff))} salva ✓`);
 }
 
@@ -1553,6 +1581,8 @@ document.addEventListener('click', async ev => {
     case 'acc-open': openAccount(); break;
     case 'acc-save': saveAccount(); break;
     case 'acc-adjust': openAdjust(); break;
+    case 'acc-check-ok': { const a = getAcc(); if (a) { a.lastCheck = Date.now(); a.snooze = 0; a.updatedAt = Date.now(); setAcc(a); rerender(); toast('Beleza, confiro de novo daqui a 1 semana ✓'); } break; }
+    case 'acc-check-later': { const a = getAcc(); if (a) { a.snooze = Date.now() + 864e5; a.updatedAt = Date.now(); setAcc(a); rerender(); toast('Te lembro amanhã ⏰'); } break; }
     case 'acc-ir': F.ir = Number(d.k); $$('[data-action=acc-ir]').forEach(b => b.classList.toggle('on', b.dataset.k === d.k)); break;
     case 'acc-adj-del': { const acc = getAcc(); if (acc && confirm('Desfazer esta correção?')) { acc.adjustments = acc.adjustments.filter(x => x.id !== d.id); acc.updatedAt = Date.now(); setAcc(acc); openAccount(); rerender(); toast('Correção desfeita.'); } break; }
     case 'adj-motivo': F.motivo = d.k; $$('[data-action=adj-motivo]').forEach(b => b.classList.toggle('on', b.dataset.k === d.k)); break;
