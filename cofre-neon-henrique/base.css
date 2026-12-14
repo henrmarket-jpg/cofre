@@ -381,3 +381,10 @@ a.card,a.card *{text-decoration:none;color:inherit}
 .share-prev.pdf{padding:24px;text-align:center;border:1px dashed currentColor;opacity:.8}
 .share-opts{display:flex;flex-direction:column;gap:10px;margin:12px 0}
 .center{text-align:center}
+.tab-casal{width:100%;border-collapse:collapse;font-size:.86rem}
+.tab-casal th,.tab-casal td{padding:6px 4px;text-align:right;border-bottom:1px solid color-mix(in srgb,currentColor 12%,transparent)}
+.tab-casal th:first-child,.tab-casal td:first-child{text-align:left}
+.tab-casal tfoot td{font-weight:700;border-bottom:0}
+.casal-linha{display:flex;justify-content:space-between;gap:10px;padding:6px 0;font-size:.92rem}
+.casal-linha.total{border-top:1px solid color-mix(in srgb,currentColor 15%,transparent);font-weight:700;margin-top:4px}
+.row.so-ver{cursor:default}
