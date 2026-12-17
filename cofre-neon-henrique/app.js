@@ -225,8 +225,12 @@ function route() {
   const v = (location.hash.slice(1) || 'hub').split('/')[0];
   const fn = VIEWS[v] || renderHub;
   $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.view === v || (a.dataset.view === 'mais' && ['documentos', 'relatorios', 'config', 'mais', 'eventos', 'calendario'].includes(v)) || (a.dataset.view === 'inicio' && ['lancamentos', 'gastos'].includes(v))));
+  // só volta ao topo quando muda de tela; atualizações em segundo plano mantêm a posição
+  const mesma = route.ultima === location.hash, y = window.scrollY, vy = $('#view').scrollTop;
   $('#view').innerHTML = fn();
-  $('#view').scrollTop = 0; window.scrollTo(0, 0);
+  if (mesma) { $('#view').scrollTop = vy; if (window.scrollY !== y) window.scrollTo(0, y); }
+  else { $('#view').scrollTop = 0; window.scrollTo(0, 0); }
+  route.ultima = location.hash;
   hydrateThumbs();
 }
 function rerender() { route(); }
@@ -835,7 +839,7 @@ function drawEntry() {
   <div class="field"><span>${isIn ? 'De onde veio esse dinheiro?' : 'Com o que foi?'}</span>
     <div class="chips wrap">${opts.map(o => `<button class="chip ${sel === o.k ? 'on' : ''}" data-action="f-pick" data-k="${o.k}">${esc(o.label)}</button>`).join('')}</div>
   </div>
-  ${!isIn ? `<div class="field"><span>Como pagou?</span><div class="chips wrap">${PAGAMENTOS.map(p => `<button class="chip ${F.payMethod === p.k ? 'on' : ''}" data-action="f-pay" data-k="${p.k}">${esc(p.label)}</button>`).join('')}</div></div>
+  ${!isIn ? `<div class="field" data-campo="pay"><span>Como pagou? <b class="obrig">*</b></span><div class="chips wrap">${PAGAMENTOS.map(p => `<button class="chip ${F.payMethod === p.k ? 'on' : ''}" data-action="f-pay" data-k="${p.k}">${esc(p.label)}</button>`).join('')}</div></div>
     ${F.payMethod === 'credito' && !F.parentId ? `<div class="grid2"><label class="field"><span>Parcelado em</span><select data-input="f" data-k="parcelas">${Array.from({ length: 24 }, (_, i) => `<option value="${i + 1}" ${+F.parcelas === i + 1 ? 'selected' : ''}>${i ? (i + 1) + 'x' : 'À vista (1x)'}</option>`).join('')}</select></label>
       ${+F.parcelas > 1 ? `<label class="field"><span>Já pagas</span><select data-input="f" data-k="jaPagas">${Array.from({ length: +F.parcelas }, (_, i) => `<option value="${i}" ${+F.jaPagas === i ? 'selected' : ''}>${i}</option>`).join('')}</select></label>` : ''}</div>
       <p class="hint info">${+F.parcelas > 1 ? 'Lance o valor TOTAL da compra. O app cria as parcelas que faltam, uma por mês, como “na fatura”. Parcelas já pagas não mexem no saldo.' : 'Fica como “na fatura”. Quando lançar o pagamento da fatura, marque esta compra.'}</p>` : ''}
@@ -844,7 +848,7 @@ function drawEntry() {
     ${F.payMethod === 'folha' ? `<p class="hint info">${F.folhaStatus === 'descontado' ? `Já descontado no salário de ${fmtDate(F.paidDate)}. O holerite desse salário é o comprovante.` : 'Fica como “a descontar”. Quando lançar o salário, marque esta compra e ela muda para “descontado” sozinha.'}</p>` : ''}` : ''}
   ${isIn && F.origin === 'salario' ? folhaBlock() : ''}
   <div id="warns">${entryWarnings().map(([t, m]) => `<p class="hint ${t}">${esc(m)}</p>`).join('')}</div>
-  <label class="field"><span>Motivo</span><input placeholder="${isIn ? 'Ex.: mensalidade do João' : 'Ex.: carne do churrasco'}" value="${esc(F.motivo)}" data-input="f" data-k="motivo"></label>
+  <label class="field"><span>Motivo${isIn ? '' : ' <b class="obrig">*</b>'}</span><input placeholder="${isIn ? 'Ex.: mensalidade do João' : 'Ex.: carne do churrasco'}" value="${esc(F.motivo)}" data-input="f" data-k="motivo"></label>
   <label class="field"><span>Para que foi / observações</span><textarea rows="2" placeholder="Ex.: dinheiro para comprar a carne do churrasco de domingo" data-input="f" data-k="paraQue">${esc(F.paraQue)}</textarea></label>
   <label class="field"><span>Evento</span><select data-input="f" data-k="eventId"><option value="">Nenhum</option>${S.events.map(v => `<option value="${v.id}" ${F.eventId === v.id ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}<option value="__new">+ Criar novo evento…</option></select></label>
   ${fatHintHTML()}
@@ -1025,12 +1029,19 @@ async function applyFolhaLinks(rec) {
   }
 }
 
+function faltaCampo(sel, msg) {
+  const el = $('#sheet ' + sel); const box = el?.closest('.field') || el;
+  if (box) { box.classList.remove('campo-erro'); void box.offsetWidth; box.classList.add('campo-erro'); box.scrollIntoView({ behavior: 'smooth', block: 'center' }); if (el.tagName === 'INPUT') setTimeout(() => el.focus(), 350); }
+  toast(msg, 3500);
+}
 async function saveEntry() {
   const amount = parseMoney(F.amount);
   if (!amount || isNaN(amount) || amount <= 0) return toast('Informe o valor.');
   if (!F.date) return toast('Informe a data.');
   if (F.type === 'in' && !F.origin) return toast('Escolha de onde veio o dinheiro.');
   if (F.type === 'out' && !F.category) return toast('Escolha com o que foi.');
+  if (F.type === 'out' && !F.payMethod) return faltaCampo('[data-campo=pay]', 'Escolha como pagou: Pix, débito, crédito…');
+  if (F.type === 'out' && !(F.motivo || '').trim()) { if (F.category === 'fatura') F.motivo = 'Fatura do cartão'; else return faltaCampo('[data-k=motivo]', 'Escreva o motivo do gasto.'); }
   if (F.type === 'out' && F.category === 'fatura' && F.fatSel && amount < fatTotal()) {
     F.fatAlvo = amount; const fs = $('#fat-sum'); if (fs) { fs.innerHTML = faturaSumHTML(); fs.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
     return toast(`O valor pago (${money(amount)}) não cobre as compras marcadas (${money(fatTotal())}). Toque em Ajustar ou desmarque alguma.`, 5000);
@@ -1930,6 +1941,7 @@ document.addEventListener('keydown', ev => {
 document.addEventListener('input', ev => {
   const el = ev.target, k = el.dataset.input; if (!k) return;
   if (k === 'cartao-fecha') { const v = el.value.replace(/\D/g, ''); const d = Number(v); if (v === '' || (d >= 1 && d <= 31)) { setting('cartaoFecha', JSON.stringify({ d: v === '' ? 0 : d, at: Date.now() })); markDirty(); S.casal = null; toast(v === '' ? 'Usando a data da compra' : `Fatura fecha dia ${d} ✓`); } return; }
+  if (k === 'prod-busca') { P.prodBusca = el.value; const l = $('#prod-lista'); if (l) l.innerHTML = prodListaHTML(); return; }
   if (k === 'share-busca') { if (S.share) { S.share.busca = el.value; const l = $('#share-lista'); if (l) l.innerHTML = shareListaHTML(); } return; }
   if (k === 'f') { salvarRascunho(); F[el.dataset.k] = el.value; if (el.dataset.k === 'amount' && $('#folha-sum')) $('#folha-sum').innerHTML = folhaSumHTML(); if (el.dataset.k === 'amount' && F.category === 'fatura' && F.type === 'out') { const v = parseMoney(el.value); F.fatAlvo = el.value && !isNaN(v) && v > 0 ? v : null; fatAtualizar(false); } if (el.dataset.k === 'parcelas') { if (+F.jaPagas >= +F.parcelas) F.jaPagas = '0'; drawEntry(); } }
   if (k === 'search') { S.q = el.value; clearTimeout(S._qt); S._qt = setTimeout(() => { const pos = el.selectionStart; rerender(); const s = $('.search'); if (s) { s.focus(); s.setSelectionRange(pos, pos); } }, 250); }
@@ -1994,7 +2006,7 @@ const FB = {
   emails: { Henrique: 'henrique@casal.app', Paula: 'paula@casal.app' },
 };
 const FS_BASE = `https://firestore.googleapis.com/v1/projects/${FB.project}/databases/(default)/documents/casal/main`;
-const P = { ready: false, err: '', v: 0, recados: [], compras: [], tarefas: [], seen: {}, timer: null, busy: false, tab: 'lista' };
+const P = { compraCats: [], catFiltro: '', ready: false, err: '', v: 0, recados: [], compras: [], tarefas: [], seen: {}, timer: null, busy: false, tab: 'lista' };
 
 /* ---------- Auth ---------- */
 async function fbSignIn(user, pass) {
@@ -2078,14 +2090,17 @@ async function bumpVersion() {
 
 /* ---------- Sincronização (1 leitura leve a cada 15 s com o app aberto) ---------- */
 const PORTAL_COLS = ['recados', 'compras', 'tarefas'];
+const CATS_ID = 'cfg-categorias';
+const limparCats = a => [...new Set((Array.isArray(a) ? a : []).map(x => clip(x, 30).trim()).filter(Boolean))].slice(0, 40);
 const clip = (s, n) => String(s ?? '').slice(0, n);
 function cleanPortal(col, o) {
   if (!o || !okFsId(o.id)) return null;
   const autor = ['Henrique', 'Paula'].includes(o.autor) ? o.autor : '';
   if (col === 'recados') return { id: o.id, texto: clip(o.texto, 1000), autor, em: Number(o.em) || 0 };
   if (col === 'tarefas') return { id: o.id, texto: clip(o.texto, 200), autor, para: ['ambos', 'Henrique', 'Paula'].includes(o.para) ? o.para : 'ambos', feita: !!o.feita, feitaPor: clip(o.feitaPor, 10), em: Number(o.em) || 0 };
+  if (col === 'compras' && o.id === CATS_ID) return null;
   if (col === 'compras') return {
-    id: o.id, nome: clip(o.nome, 80), unidade: clip(o.unidade, 20), preco: Math.max(0, Math.round(Number(o.preco) || 0)),
+    id: o.id, nome: clip(o.nome, 80), cat: clip(o.cat, 30).trim(), unidade: clip(o.unidade, 20), preco: Math.max(0, Math.round(Number(o.preco) || 0)),
     naLista: !!o.naLista, qtd: Math.min(999, Math.max(1, Number(o.qtd) || 1)), pego: !!o.pego, pegoPreco: Math.max(0, Math.round(Number(o.pegoPreco) || 0)), pegoPor: clip(o.pegoPor, 10),
     hist: (Array.isArray(o.hist) ? o.hist : []).filter(h => h && okDate(h.d) && Number.isFinite(h.p)).slice(-60).map(h => ({ d: h.d, p: Math.round(h.p) })),
     em: Number(o.em) || 0,
@@ -2100,7 +2115,7 @@ async function portalLoad(force) {
     const v = meta ? fromFS(meta.fields?.v) || 0 : 0;
     if (force || v !== P.v || !P.ready) {
       const antes = new Set(P.recados.map(r => r.id));
-      for (const c of PORTAL_COLS) P[c] = (await fsList(c)).map(o => cleanPortal(c, o)).filter(Boolean);
+      for (const c of PORTAL_COLS) { const l = await fsList(c); if (c === 'compras') P.compraCats = limparCats(l.find(o => o && o.id === CATS_ID)?.cats); P[c] = l.map(o => cleanPortal(c, o)).filter(Boolean); }
       if (typeof aposCarregar === 'function') await aposCarregar();
       const novos = P.ready ? P.recados.filter(r => !antes.has(r.id) && r.autor !== SESSION.user) : [];
       P.v = v; P.ready = true; P.err = '';
@@ -2217,32 +2232,67 @@ function setaPreco(c, novo) {
   const pct = Math.round((novo - ant) / ant * 100);
   return novo > ant ? `<span class="preco up">▲ ${pct}%</span>` : `<span class="preco down">▼ ${-pct}%</span>`;
 }
+function todasCats() { return [...new Set([...P.compraCats, ...P.compras.map(c => c.cat).filter(Boolean)])].sort((a, b) => a.localeCompare(b)); }
+async function salvarCats(cats) {
+  cats = limparCats(cats);
+  try { await fsSet('compras', { id: CATS_ID, cats }); P.compraCats = cats; rerender(); return true; }
+  catch (e) { toast('Não salvou: ' + (navigator.onLine ? e.message : 'sem internet')); return false; }
+}
+function catChips() {
+  const cats = todasCats(); if (!cats.length) return `<div class="chips wrap cat-chips"><button class="chip" data-action="cats-gerir">＋ Criar categorias</button></div>`;
+  const f = P.catFiltro;
+  return `<div class="chips cat-chips scroll-x"><button class="chip ${!f ? 'on' : ''}" data-action="cat-filtro" data-k="">Todas</button>${cats.map(c => `<button class="chip ${f === c ? 'on' : ''}" data-action="cat-filtro" data-k="${esc(c)}">${esc(c)}</button>`).join('')}<button class="chip" data-action="cat-filtro" data-k="__sem" ${f === '__sem' ? 'data-on' : ''}>${f === '__sem' ? '✓ ' : ''}Sem categoria</button><button class="chip ghost" data-action="cats-gerir">⚙</button></div>`;
+}
+const passaCat = c => !P.catFiltro || (P.catFiltro === '__sem' ? !c.cat : c.cat === P.catFiltro);
+function agrupar(lista, linha) {
+  if (P.catFiltro || !todasCats().length) return lista.map(linha).join('');
+  const g = {}; for (const c of lista) (g[c.cat || ''] ||= []).push(c);
+  return Object.keys(g).sort((a, b) => (!a) - (!b) || a.localeCompare(b)).map(k => `<h3 class="section cat-tit">${k ? esc(k) : 'Sem categoria'} <small class="muted">${g[k].length}</small></h3>${g[k].map(linha).join('')}`).join('');
+}
+function abrirCats() {
+  F = { kind: 'cats' };
+  const cats = todasCats();
+  openSheet(`
+    <div class="sheet-head"><button class="icon-btn" data-action="close-sheet">✕</button><h2>Categorias</h2><span></span></div>
+    <div class="card add-item"><input id="cat-nova" maxlength="30" placeholder="Nova categoria (ex.: Limpeza)"><button class="btn primary" data-action="cat-criar">+</button></div>
+    ${cats.length ? cats.map(c => { const n = P.compras.filter(x => x.cat === c).length; return `<div class="row"><span class="row-main"><b>${esc(c)}</b><small>${n} produto${n === 1 ? '' : 's'}</small></span><button class="x-inline" data-action="cat-apagar" data-k="${esc(c)}" aria-label="Apagar categoria">×</button></div>`; }).join('') : '<p class="muted small">Nenhuma categoria ainda. Crie as de vocês, como Limpeza, Hortifrúti, Higiene…</p>'}
+    <p class="muted small">Para colocar um produto numa categoria, toque nele na lista ou em Produtos.</p>`);
+}
 function renderCompras() {
   const g = portalGate();
   const tab = P.tab;
-  const lista = P.compras.filter(c => c.naLista).sort((a, b) => (a.pego - b.pego) || a.nome.localeCompare(b.nome));
-  const pegos = lista.filter(c => c.pego);
+  const listaToda = P.compras.filter(c => c.naLista);
+  const lista = listaToda.filter(passaCat).sort((a, b) => (a.pego - b.pego) || a.nome.localeCompare(b.nome));
+  const pegos = listaToda.filter(c => c.pego);
   const previsto = pegos.reduce((s, c) => s + (c.pegoPreco || c.preco) * c.qtd, 0);
-  const estimado = lista.filter(c => !c.pego).reduce((s, c) => s + c.preco * c.qtd, 0);
+  const estimado = listaToda.filter(c => !c.pego).reduce((s, c) => s + c.preco * c.qtd, 0);
   return `
   <h2 class="title">Lista de compras</h2>
   <div class="seg tabs3">${[['lista', 'Lista'], ['catalogo', 'Produtos'], ['balanco', 'Preços']].map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-action="compras-tab" data-k="${k}">${l}</button>`).join('')}</div>
   ${g || (tab === 'lista' ? `
   <div class="card add-item">
-    <input id="item-busca" list="catalogo-dl" maxlength="80" placeholder="Adicionar item (ex.: arroz 5 kg)">
+    <input id="item-busca" list="catalogo-dl" maxlength="80" placeholder="${P.catFiltro && P.catFiltro !== '__sem' ? `Adicionar em ${esc(P.catFiltro)}` : 'Adicionar item (ex.: arroz 5 kg)'}">
     <datalist id="catalogo-dl">${P.compras.filter(c => !c.naLista).map(c => `<option value="${esc(c.nome)}">`).join('')}</datalist>
     <button class="btn primary" data-action="item-add">+</button>
   </div>
-  ${lista.map(c => `<div class="row item ${c.pego ? 'done' : ''}">
+  ${catChips()}
+  ${agrupar(lista, c => `<div class="row item ${c.pego ? 'done' : ''}">
     <input type="checkbox" class="big-check" data-input="item-pego" data-id="${c.id}" ${c.pego ? 'checked' : ''} aria-label="Peguei">
     <span class="row-main" data-action="item-edit" data-id="${c.id}"><b>${c.qtd > 1 ? c.qtd + '× ' : ''}${esc(c.nome)}</b><small>${c.pego ? `peguei por ${money(c.pegoPreco || c.preco)} ${setaPreco(c, c.pegoPreco)}${c.pegoPor && c.pegoPor !== SESSION.user ? ` · ${esc(c.pegoPor)}` : ''}` : c.preco ? `último preço ${money(c.preco)}${c.unidade ? ' / ' + esc(c.unidade) : ''}` : 'sem preço ainda'}</small></span>
-    <button class="x-inline" data-action="item-tirar" data-id="${c.id}" aria-label="Tirar da lista">×</button></div>`).join('') || emptyState('Lista vazia. Adicione o que falta em casa.')}
-  ${lista.length ? `<div class="card compras-tot"><span>Falta pegar ≈ <b>${money(estimado)}</b></span><span>No carrinho: <b>${money(previsto)}</b></span></div>` : ''}
+    <button class="x-inline" data-action="item-tirar" data-id="${c.id}" aria-label="Tirar da lista">×</button></div>`) || emptyState(P.catFiltro ? 'Nada desta categoria na lista.' : 'Lista vazia. Adicione o que falta em casa.')}
+  ${listaToda.length ? `<div class="card compras-tot"><span>Falta pegar ≈ <b>${money(estimado)}</b></span><span>No carrinho: <b>${money(previsto)}</b></span></div>` : ''}
   ${pegos.length ? `<button class="btn primary full big" data-action="compra-fechar">Fechar compra e lançar ${money(previsto)}</button><p class="muted small center">Abre o lançamento já preenchido para você conferir o valor e anexar o cupom.</p>` : ''}`
   : tab === 'catalogo' ? `
-  <p class="muted small">Todo produto que já entrou na lista fica salvo aqui com o histórico de preço. Toque para editar.</p>
-  ${[...P.compras].sort((a, b) => a.nome.localeCompare(b.nome)).map(c => `<div class="row"><span class="row-main" data-action="item-edit" data-id="${c.id}"><b>${esc(c.nome)}</b><small>${c.preco ? money(c.preco) : 'sem preço'}${c.unidade ? ' / ' + esc(c.unidade) : ''} · ${c.hist.length} registro${c.hist.length === 1 ? '' : 's'} de preço</small></span>${c.naLista ? '<span class="pill">na lista</span>' : `<button class="btn small ghost" data-action="item-voltar" data-id="${c.id}">+ lista</button>`}</div>`).join('') || emptyState('Nenhum produto ainda.')}`
+  <p class="muted small">Todo produto que já entrou na lista fica salvo aqui com o histórico de preço. Toque para editar ou escolher a categoria.</p>
+  <label class="field"><input id="prod-busca" data-input="prod-busca" placeholder="Procurar produto" value="${esc(P.prodBusca || '')}"></label>
+  ${catChips()}
+  <div id="prod-lista">${prodListaHTML()}</div>`
   : renderBalanco())}`;
+}
+function prodListaHTML() {
+  const q = (P.prodBusca || '').trim().toLowerCase();
+  const l = [...P.compras].filter(passaCat).filter(c => !q || c.nome.toLowerCase().includes(q) || (c.cat || '').toLowerCase().includes(q)).sort((a, b) => a.nome.localeCompare(b.nome));
+  return agrupar(l, c => `<div class="row"><span class="row-main" data-action="item-edit" data-id="${c.id}"><b>${esc(c.nome)}</b><small>${c.preco ? money(c.preco) : 'sem preço'}${c.unidade ? ' / ' + esc(c.unidade) : ''} · ${c.hist.length} registro${c.hist.length === 1 ? '' : 's'} de preço</small></span>${c.naLista ? '<span class="pill">na lista</span>' : `<button class="btn small ghost" data-action="item-voltar" data-id="${c.id}">+ lista</button>`}</div>`) || emptyState(q || P.catFiltro ? 'Nenhum produto encontrado.' : 'Nenhum produto ainda.');
 }
 function renderBalanco() {
   const mes = mesDe(today());
@@ -2263,14 +2313,14 @@ function normNome(s) { return s.trim().replace(/\s+/g, ' ').slice(0, 80); }
 async function itemAdd() {
   const el = $('#item-busca'); const nome = normNome(el.value); if (!nome) return;
   const ex = P.compras.find(c => c.nome.toLowerCase() === nome.toLowerCase());
-  const obj = ex ? { ...ex, naLista: true, pego: false, pegoPreco: 0, qtd: 1 } : { id: uid(), nome, unidade: '', preco: 0, naLista: true, qtd: 1, pego: false, pegoPreco: 0, pegoPor: '', hist: [], em: Date.now() };
+  const obj = ex ? { ...ex, naLista: true, pego: false, pegoPreco: 0, qtd: 1 } : { id: uid(), nome, cat: P.catFiltro && P.catFiltro !== '__sem' ? P.catFiltro : '', unidade: '', preco: 0, naLista: true, qtd: 1, pego: false, pegoPreco: 0, pegoPor: '', hist: [], em: Date.now() };
   el.value = '';
   await portalSave('compras', obj);
   $('#item-busca')?.focus();
 }
 function openItem(id) {
   const c = P.compras.find(x => x.id === id); if (!c) return;
-  F = { kind: 'item', id, nome: c.nome, unidade: c.unidade, preco: c.preco ? (c.preco / 100).toFixed(2).replace('.', ',') : '', qtd: String(c.qtd) };
+  F = { kind: 'item', id, nome: c.nome, cat: c.cat || '', unidade: c.unidade, preco: c.preco ? (c.preco / 100).toFixed(2).replace('.', ',') : '', qtd: String(c.qtd) };
   const h = [...c.hist].reverse().slice(0, 12);
   openSheet(`
     <div class="sheet-head"><button class="icon-btn" data-action="close-sheet">✕</button><h2>Produto</h2><span></span></div>
@@ -2278,16 +2328,18 @@ function openItem(id) {
     <div class="grid2"><label class="field"><span>Preço de referência</span><input inputmode="decimal" value="${esc(F.preco)}" data-input="f" data-k="preco" placeholder="0,00"></label>
     <label class="field"><span>Unidade</span><input value="${esc(F.unidade)}" maxlength="20" data-input="f" data-k="unidade" placeholder="kg, pacote, un…"></label></div>
     <label class="field"><span>Quantidade na lista</span><input inputmode="numeric" value="${esc(F.qtd)}" data-input="f" data-k="qtd"></label>
+    <div class="field"><span>Categoria</span><div class="chips wrap" id="item-cats">${itemCatsHTML()}</div></div>
     <h3 class="section">Histórico de preço</h3>
     ${h.length ? h.map((x, i) => { const prev = h[i + 1]; return `<div class="row"><span class="row-main"><b>${money(x.p)}</b><small>${fmtDate(x.d)}</small></span>${prev && prev.p !== x.p ? setaPrecoFix(prev.p, x.p) : ''}</div>`; }).join('') : '<p class="muted small">O preço entra aqui toda vez que vocês marcarem o item como pego.</p>'}
     <div class="sheet-actions"><button class="btn ghost danger" data-action="item-apagar">Apagar produto</button><button class="btn primary grow" data-action="item-salvar">Salvar</button></div>
   `);
 }
+function itemCatsHTML() { return `<button class="chip ${!F.cat ? 'on' : ''}" data-action="item-cat" data-k="">Sem categoria</button>${todasCats().map(c => `<button class="chip ${F.cat === c ? 'on' : ''}" data-action="item-cat" data-k="${esc(c)}">${esc(c)}</button>`).join('')}<button class="chip ghost" data-action="item-cat-nova">＋ Nova</button>`; }
 async function itemSalvar() {
   const c = P.compras.find(x => x.id === F.id); if (!c) return;
   const nome = normNome(F.nome || ''); if (!nome) return toast('Informe o nome.');
   const p = F.preco ? parseMoney(F.preco) : 0; if (isNaN(p) || p < 0) return toast('Preço inválido.');
-  if (await portalSave('compras', { ...c, nome, unidade: clip(F.unidade, 20).trim(), preco: p, qtd: Math.min(999, Math.max(1, parseInt(F.qtd) || 1)) }, 'Produto salvo ✓')) closeSheet();
+  if (await portalSave('compras', { ...c, nome, cat: clip(F.cat, 30).trim(), unidade: clip(F.unidade, 20).trim(), preco: p, qtd: Math.min(999, Math.max(1, parseInt(F.qtd) || 1)) }, 'Produto salvo ✓')) closeSheet();
 }
 function pedirPreco(c) {
   F = { kind: 'pego', id: c.id, preco: ((c.pegoPreco || c.preco) / 100).toFixed(2).replace('.', ',') };
@@ -2340,6 +2392,12 @@ async function portalAction(a, d) {
     case 'tarefa-del': if (confirm('Apagar esta tarefa?')) await portalDelete('tarefas', d.id); return true;
     case 'compras-tab': P.tab = d.k; rerender(); return true;
     case 'item-add': await itemAdd(); return true;
+    case 'cat-filtro': P.catFiltro = P.catFiltro === d.k && d.k ? '' : d.k; rerender(); return true;
+    case 'cats-gerir': abrirCats(); return true;
+    case 'cat-criar': { const v = ($('#cat-nova')?.value || '').trim().slice(0, 30); if (!v) { toast('Escreva o nome.'); return true; } if (todasCats().some(c => c.toLowerCase() === v.toLowerCase())) { toast('Essa categoria já existe.'); return true; } if (await salvarCats([...P.compraCats, v])) { toast(`Categoria "${v}" criada ✓`); abrirCats(); } return true; }
+    case 'cat-apagar': { const c = d.k; const n = P.compras.filter(x => x.cat === c); if (!confirm(`Apagar a categoria "${c}"?${n.length ? ` Os ${n.length} produto(s) dela ficam sem categoria.` : ''}`)) return true; for (const x of n) await fsSet('compras', { ...x, cat: '' }).then(() => { x.cat = ''; }).catch(() => {}); await salvarCats(P.compraCats.filter(x => x !== c)); if (P.catFiltro === c) P.catFiltro = ''; abrirCats(); rerender(); return true; }
+    case 'item-cat': F.cat = d.k; $('#item-cats').innerHTML = itemCatsHTML(); return true;
+    case 'item-cat-nova': { const v = (prompt('Nome da nova categoria:') || '').trim().slice(0, 30); if (!v) return true; if (!todasCats().some(c => c.toLowerCase() === v.toLowerCase())) await salvarCats([...P.compraCats, v]); F.cat = todasCats().find(c => c.toLowerCase() === v.toLowerCase()) || v; $('#item-cats').innerHTML = itemCatsHTML(); return true; }
     case 'item-edit': openItem(d.id); return true;
     case 'item-salvar': await itemSalvar(); return true;
     case 'item-apagar': if (confirm('Apagar este produto e o histórico de preço dele?')) { closeSheet(); await portalDelete('compras', F.id, 'Produto apagado.'); } return true;
@@ -2352,6 +2410,7 @@ async function portalAction(a, d) {
   return false;
 }
 async function portalInput(k, el) {
+  if (k === 'prod-busca') { P.prodBusca = el.value; const l = $('#prod-lista'); if (l) l.innerHTML = prodListaHTML(); return true; }
   if (k === 'tarefa-ok') {
     const t = P.tarefas.find(x => x.id === el.dataset.id); if (!t) return true;
     await portalSave('tarefas', { ...t, feita: el.checked, feitaPor: el.checked ? SESSION.user : '' }, el.checked ? 'Feito! ✓' : '');
