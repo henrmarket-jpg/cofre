@@ -391,3 +391,11 @@ a.card,a.card *{text-decoration:none;color:inherit}
 .fat-mes{font-weight:700;font-size:.82rem;margin:10px 0 2px;opacity:.85;display:flex;justify-content:space-between;align-items:center}
 .share-sub{display:block;font-size:.78rem;font-weight:400;opacity:.85;margin-top:3px}
 .rasc-card{margin:10px 0 0;display:flex;flex-direction:column;gap:6px;font-size:.88rem}
+.obrig{color:#ff4d6d;font-weight:700}
+.campo-erro{animation:campoErro .9s ease 2;border-radius:12px;outline:2px solid #ff4d6d;outline-offset:4px}
+@keyframes campoErro{0%,100%{transform:none}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
+.cat-chips{margin:8px 0 4px}
+.chips.scroll-x{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-bottom:4px}
+.chips.scroll-x::-webkit-scrollbar{display:none}
+.chips.scroll-x .chip{flex:0 0 auto}
+.cat-tit{display:flex;align-items:baseline;gap:6px}
