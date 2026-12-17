@@ -101,6 +101,11 @@ function parseMoney(str) {
 const pad = n => String(n).padStart(2, '0');
 const isoDate = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const today = () => isoDate(new Date());
+// Cartão: dia em que a fatura fecha ("vira"). Compras no crédito depois desse dia entram no mês seguinte.
+function cartaoFechaObj() { try { return JSON.parse(setting('cartaoFecha') || 'null'); } catch { return null; } }
+function cartaoFecha() { const o = cartaoFechaObj(); const d = Number(o?.d); return d >= 1 && d <= 31 ? d : 0; }
+function mesFatura(date, fecha) { const [y, m, d] = date.split('-').map(Number); if (!fecha || d <= fecha) return date.slice(0, 7); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; }
+function mesComp(e, fecha = cartaoFecha()) { return e.type === 'out' && e.payMethod === 'credito' ? mesFatura(e.date, fecha) : monthKey(e.date); }
 const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
 const fmtDate = s => { if (!s) return ''; const [y, m, d] = s.split('-'); return `${d}/${m}/${y}`; };
 const fmtDateLong = s => { const [y, m, d] = s.split('-').map(Number); const w = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'][new Date(y, m - 1, d).getDay()]; return `${w[0].toUpperCase() + w.slice(1)}, ${d} de ${MESES[m - 1].toLowerCase()}`; };
@@ -263,7 +268,7 @@ function bar(label, value, limit) {
 }
 
 function renderHome() {
-  const mes = S.entries.filter(e => monthKey(e.date) === S.month);
+  const mes = S.entries.filter(e => mesComp(e) === S.month);
   const r = resumo(mes);
   const ano = S.month.slice(0, 4);
   const reforcoAno = S.entries.filter(e => e.type === 'in' && e.date.startsWith(ano) && origemDe(e.origin)?.nano).reduce((s, e) => s + e.amount, 0);
@@ -274,7 +279,7 @@ function renderHome() {
   <header class="hero">
     <div class="hero-deco"></div>
     <p class="hello">${CFG.theme === 'neon' ? 'Cofre Neon' : 'Cofrinho Sakura'} · ${esc(CFG.owner)}</p>
-    <h1>Finanças</h1>
+    <h1>Finanças</h1>${S.rascunho && !S.share ? `<div class="card rasc-card"><span>📝 Lançamento em montagem: <b>${rascunhoResumo(S.rascunho)}</b></span><div class="chips wrap"><button class="chip on" data-action="rasc-continuar">Continuar</button><button class="chip" data-action="rasc-descartar">Descartar</button></div></div>` : ''}
   </header>
   ${accountCard()}
   <div class="quick"><a class="chip" href="#lancamentos">≡ Lançamentos</a><a class="chip" href="#gastos">◔ Gastos</a><a class="chip" href="#calendario">▦ Calendário</a><a class="chip" href="#relatorios">▥ Relatórios</a><a class="chip" href="#casal">👫 Casal</a></div>
@@ -321,7 +326,7 @@ function entryRow(e) {
 
 function renderList() {
   const pendMode = location.hash === '#lancamentos/pendentes';
-  let list = pendMode ? pendentes() : S.entries.filter(e => monthKey(e.date) === S.month);
+  let list = pendMode ? pendentes() : S.entries.filter(e => mesComp(e) === S.month);
   if (S.filter !== 'all') list = list.filter(e => e.type === S.filter);
   if (S.q) { const q = S.q.toLowerCase(); list = list.filter(e => [tituloDe(e), e.paraQue, origemDe(e.origin)?.label, categoriaDe(e.category)?.label].join(' ').toLowerCase().includes(q)); }
   list.sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0));
@@ -409,7 +414,7 @@ function renderDocs() {
 
 function periodEntries() {
   if (S.repMode === 'tudo') return [...S.entries];
-  return S.entries.filter(e => S.repMode === 'mes' ? monthKey(e.date) === S.month : e.date.startsWith(String(S.repYear)));
+  return S.entries.filter(e => S.repMode === 'mes' ? mesComp(e) === S.month : e.date.startsWith(String(S.repYear)));
 }
 function periodLabel() {
   if (S.repMode === 'mes') return MESES[+S.month.slice(5) - 1] + ' de ' + S.month.slice(0, 4);
@@ -451,8 +456,8 @@ async function carregarCasal(forcar) {
     if (setting('dirty')) await syncNow(true);
     const r = await scriptCall('getDataCasal');
     let entries = [], account = null;
-    if (r.data) { const d = JSON.parse(r.data); entries = (Array.isArray(d.entries) ? d.entries : []).slice(0, 50000).map(e => { const n = Number(e.attachments) || 0; const c = cleanRec('entries', { ...e, attachments: [] }); if (c) c.nAnexos = n; return c; }).filter(Boolean); account = cleanAccount(d.account); }
-    S.casal = { at: Date.now(), nome: r.nome || (CFG.owner === 'Henrique' ? 'Paula' : 'Henrique'), entries, account, motivo: r.motivo || null, quando: r.data ? JSON.parse(r.data).exportedAt : null };
+    if (r.data) { const d = JSON.parse(r.data); entries = (Array.isArray(d.entries) ? d.entries : []).slice(0, 50000).map(e => { const n = Number(e.attachments) || 0; const c = cleanRec('entries', { ...e, attachments: [] }); if (c) c.nAnexos = n; return c; }).filter(Boolean); account = cleanAccount(d.account); var fechaOutro = Number(d.cartaoFecha?.d) || 0; }
+    S.casal = { at: Date.now(), cartaoFecha: typeof fechaOutro === 'number' && fechaOutro >= 1 && fechaOutro <= 31 ? fechaOutro : 0, nome: r.nome || (CFG.owner === 'Henrique' ? 'Paula' : 'Henrique'), entries, account, motivo: r.motivo || null, quando: r.data ? JSON.parse(r.data).exportedAt : null };
   } catch (e) { S.casal = { at: Date.now(), erro: e.message.includes('desconhecida') ? 'O servidor ainda não foi atualizado.' : 'Não consegui buscar agora: ' + e.message }; }
   finally { S.casalCarregando = false; if (location.hash === '#casal' && !$('#sheet').classList.contains('open')) rerender(); }
 }
@@ -464,9 +469,10 @@ function renderCasal() {
   const topo = `<h2 class="title">Finanças do casal</h2>`;
   if (c.erro) return topo + `<div class="card"><p>${esc(c.erro)}</p><button class="btn full" data-action="casal-recarregar">Tentar de novo</button></div>`;
   if (!c.entries.length && c.motivo) return topo + `<div class="card"><p>${c.motivo === 'voce' ? 'Você desligou o compartilhamento em Configurações.' : c.motivo === 'outro' ? `${esc(outro)} desligou o compartilhamento das finanças.` : `${esc(outro)} ainda não tem lançamentos salvos no Drive.`}</p></div>`;
-  const m = S.month, doMes = l => l.filter(e => monthKey(e.date) === m);
+  const m = S.month, doMes = (l, f) => l.filter(e => mesComp(e, f) === m);
   const pessoas = [{ nome: eu, list: S.entries, acc: getAcc(), meu: true }, { nome: outro, list: c.entries, acc: c.account, meu: false }];
-  for (const p of pessoas) { p.mes = doMes(p.list); p.r = resumo(p.mes); p.conta = p.acc ? computeAccount(today(), p.acc, p.list) : null; p.fatura = p.list.filter(e => e.type === 'out' && e.payMethod === 'credito' && !ehParcelado(e) && e.cardStatus !== 'paga').reduce((s, e) => s + restanteCompra(e), 0); }
+  pessoas[0].fecha = cartaoFecha(); pessoas[1].fecha = c.cartaoFecha || 0;
+  for (const p of pessoas) { p.mes = doMes(p.list, p.fecha); p.r = resumo(p.mes); p.conta = p.acc ? computeAccount(today(), p.acc, p.list) : null; p.fatura = p.list.filter(e => e.type === 'out' && e.payMethod === 'credito' && !ehParcelado(e) && e.cardStatus !== 'paga').reduce((s, e) => s + restanteCompra(e), 0); }
   const aba = S.casalAba || 'nos';
   const sel = aba === 'nos' ? pessoas : pessoas.filter(p => (aba === 'eu') === p.meu);
   const tot = k => sel.reduce((s, p) => s + p.r[k], 0);
@@ -510,6 +516,11 @@ function renderConfig() {
     <h3>Segurança</h3>
     <p class="muted small">Você entrou como <b>${esc(CFG.owner)}</b>. O app pede a senha sempre que abre e depois de 2 minutos fora dele. A senha não pode ser trocada pelo app.</p>
     <button class="btn ghost full" data-action="logout">Sair / trocar de usuário</button>
+  </section>
+  <section class="card">
+    <h3>Cartão de crédito</h3>
+    <label class="field"><span>Dia em que a fatura fecha (vira)</span><input inputmode="numeric" maxlength="2" placeholder="ex.: 15" value="${cartaoFecha() || ''}" data-input="cartao-fecha"></label>
+    <p class="muted small">Compras no crédito depois desse dia aparecem no mês seguinte (o mês da fatura em que vão cair). Deixe vazio para usar a data da compra.</p>
   </section>
   <section class="card">
     <h3>Finanças do casal</h3>
@@ -711,7 +722,7 @@ function donut(parts, total) {
   return `<svg viewBox="0 0 180 180" class="donut" role="img" aria-label="Gastos por categoria">${out}<text x="90" y="86" text-anchor="middle" class="donut-l">total</text><text x="90" y="106" text-anchor="middle" class="donut-v">${money(total)}</text></svg>`;
 }
 function renderGastos() {
-  const mes = S.entries.filter(e => e.type === 'out' && monthKey(e.date) === S.month && !categoriaDe(e.category)?.noGasto && !ehParcelado(e));
+  const mes = S.entries.filter(e => e.type === 'out' && mesComp(e) === S.month && !categoriaDe(e.category)?.noGasto && !ehParcelado(e));
   const list = S.gDay ? mes.filter(e => e.date === S.gDay) : mes;
   const byCat = {};
   for (const e of list) byCat[e.category] = (byCat[e.category] || 0) + e.amount;
@@ -748,7 +759,7 @@ function openSheet(html) {
   sh.classList.add('open'); document.body.classList.add('locked');
   hydrateThumbs(sh);
 }
-function closeSheet() { $('#sheet').classList.remove('open'); document.body.classList.remove('locked'); F = null; }
+function closeSheet() { if (F?.kind === 'entry') limparRascunho(); $('#sheet').classList.remove('open'); document.body.classList.remove('locked'); F = null; }
 
 /* ---------- Formulário de lançamento ---------- */
 let F = null; // estado do formulário aberto
@@ -812,6 +823,7 @@ function entryWarnings() {
 }
 
 function drawEntry() {
+  salvarRascunho();
   const isIn = F.type === 'in';
   const opts = isIn ? ORIGENS : CATEGORIAS;
   const sel = isIn ? F.origin : F.category;
@@ -835,6 +847,7 @@ function drawEntry() {
   <label class="field"><span>Motivo</span><input placeholder="${isIn ? 'Ex.: mensalidade do João' : 'Ex.: carne do churrasco'}" value="${esc(F.motivo)}" data-input="f" data-k="motivo"></label>
   <label class="field"><span>Para que foi / observações</span><textarea rows="2" placeholder="Ex.: dinheiro para comprar a carne do churrasco de domingo" data-input="f" data-k="paraQue">${esc(F.paraQue)}</textarea></label>
   <label class="field"><span>Evento</span><select data-input="f" data-k="eventId"><option value="">Nenhum</option>${S.events.map(v => `<option value="${v.id}" ${F.eventId === v.id ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}<option value="__new">+ Criar novo evento…</option></select></label>
+  ${fatHintHTML()}
   ${contaChipHTML()}
   <h3 class="section">Comprovantes</h3>
   ${isIn ? slotHTML('comprovante', 'Comprovante do recebimento') + semCompHTML('comprovante') : `
@@ -872,6 +885,11 @@ function antigoF() { const acc = getAcc(); return !!F.foraConta || !!(acc && F.d
 function semCompHTML(slot) {
   if (!antigoF() || slotFiles(slot).length) return '';
   return `<button class="chip sem-nota ${F.semComp ? 'on' : ''}" data-action="sem-comp">${F.semComp ? '✓ ' : ''}Não tenho mais o comprovante (lançamento antigo)</button>`;
+}
+function fatHintHTML() {
+  if (!F || F.type !== 'out' || F.payMethod !== 'credito' || !F.date || !cartaoFecha()) return '';
+  const mf = mesFatura(F.date, cartaoFecha()); if (mf === F.date.slice(0, 7)) return '';
+  return `<p class="hint info">Compra depois do dia ${cartaoFecha()}: vai para a fatura de ${MESES[+mf.slice(5) - 1].toLowerCase()}.</p>`;
 }
 function contaChipHTML() {
   const acc = getAcc(); if (!acc || F.payMethod === 'credito' || F.payMethod === 'dinheiro') return '';
@@ -933,8 +951,8 @@ function faturaBlock() {
   return `<div class="slot folha"><div class="slot-head"><b>Compras desta fatura</b></div>
     <p class="muted small">Marque o que está nesta fatura. Ou digite no Valor quanto vai pagar: o app completa com as compras e a que passar fica parcial.</p>
     ${c.length > 1 ? `<div class="chips wrap"><button class="chip" data-action="fat-todas">${c.every(x => F.fatSel?.has(x.id)) ? 'Desmarcar todas' : 'Marcar todas'}</button></div>` : ''}
-    ${c.length ? c.map(x => { const rest = restanteCompra(x, F.id), par = F.fatParc?.[x.id];
-      return `<div class="fat-row"><label class="check-row row"><input type="checkbox" data-input="fat-pick" data-id="${x.id}" ${F.fatSel?.has(x.id) || x.id in (F.fatParc || {}) ? 'checked' : ''}><span class="row-main"><b>${esc(tituloDe(x))}</b><small>${fmtDate(x.date)} · ${esc(categoriaDe(x.category)?.label || '')}${rest < x.amount ? ` · já pago ${money(x.amount - rest)}` : ''}</small></span><b>${money(rest)}</b></label>
+    ${c.length ? c.map((x, i) => { const rest = restanteCompra(x, F.id), par = F.fatParc?.[x.id], mf = mesComp(x), cab = cartaoFecha() && (i === 0 || mesComp(c[i - 1]) !== mf) ? `<div class="fat-mes">Fatura de ${MESES[+mf.slice(5) - 1].toLowerCase()} ${mf.slice(0, 4)}${c.filter(y => mesComp(y) === mf).length > 1 ? ` <button class="link" data-action="fat-mes" data-k="${mf}">marcar este mês</button>` : ''}</div>` : '';
+      return cab + `<div class="fat-row"><label class="check-row row"><input type="checkbox" data-input="fat-pick" data-id="${x.id}" ${F.fatSel?.has(x.id) || x.id in (F.fatParc || {}) ? 'checked' : ''}><span class="row-main"><b>${esc(tituloDe(x))}</b><small>${fmtDate(x.date)} · ${esc(categoriaDe(x.category)?.label || '')}${rest < x.amount ? ` · já pago ${money(x.amount - rest)}` : ''}</small></span><b>${money(rest)}</b></label>
       <div class="fat-parc">${par != null ? `<label>Pagou só <input inputmode="decimal" placeholder="0,00" value="${par ? (par / 100).toFixed(2).replace('.', ',') : ''}" data-input="fat-parc" data-id="${x.id}"></label><small class="muted" data-falta="${x.id}">${par ? `fica faltando ${money(Math.max(0, rest - par))}` : ''}</small><button class="link" data-action="fat-parc" data-id="${x.id}">cancelar</button>` : `<button class="link" data-action="fat-parc" data-id="${x.id}">½ pagar só uma parte</button>`}</div></div>`; }).join('') : '<p class="muted small">Nenhuma compra no crédito em aberto.</p>'}
     <div id="fat-sum">${faturaSumHTML()}</div></div>`;
 }
@@ -1444,6 +1462,9 @@ async function mergeData(data, getFile) {
       for (const a of rec.attachments || []) if (!(await dbGet('files', a.id))) { const f = await getFile(a); if (f) await dbPut('files', f); }
     }
   }
+  const cf = data.cartaoFecha, cfl = cartaoFechaObj();
+  if (cf && typeof cf === 'object' && Number.isFinite(cf.at) && (cf.d === 0 || (Number.isInteger(cf.d) && cf.d >= 1 && cf.d <= 31)) && cf.at > (cfl?.at || 0)) { setting('cartaoFecha', JSON.stringify({ d: cf.d, at: cf.at })); n++; }
+  else if (cfl && (!cf || (cf.at || 0) < cfl.at)) mergeData.localAhead = true;
   const acc = cleanAccount(data.account);
   if (acc && (!getAcc() || (acc.updatedAt || 0) > (getAcc().updatedAt || 0))) { setAcc(acc, true); n++; }
   // se este aparelho tem algo que o Drive não tem (ou mais novo), precisa enviar
@@ -1515,7 +1536,7 @@ async function makeThumb(blob) {
 }
 function enrichedData() {
   const entries = S.entries.map(e => ({ ...e, label: (e.type === 'in' ? origemDe(e.origin)?.label : categoriaDe(e.category)?.label) + (e.payMethod ? ' · ' + payText(e) : ''), natureza: NATUREZAS[natDe(e)].label }));
-  return { app: 'cofre-comprovantes', owner: CFG.owner, version: 3, exportedAt: new Date().toISOString(), entries, events: S.events, docs: S.docs, account: getAcc(), deleted: lapides(), compartilhar: setting('compartilhar') !== '0' };
+  return { app: 'cofre-comprovantes', owner: CFG.owner, version: 3, exportedAt: new Date().toISOString(), entries, events: S.events, docs: S.docs, account: getAcc(), deleted: lapides(), compartilhar: setting('compartilhar') !== '0', cartaoFecha: cartaoFechaObj() };
 }
 async function syncNow(silent = true) {
   if (!driveReady()) { if (!silent) toast('Configure o Drive em Mais › Configurações.'); return; }
@@ -1700,6 +1721,7 @@ async function startSession(user, token, firstTime) {
   await loadAll();
   $('#lock').classList.remove('open'); $('#lock').innerHTML = '';
   route();
+  if (!new URLSearchParams(location.search).has('share')) lerRascunho().then(r => { if (r) rerender(); });
   checkShareInbox();
   if (firstTime && !S.entries.length && !S.docs.length) {
     try {
@@ -1722,24 +1744,67 @@ async function checkShareInbox() {
   if (!pending.length) return;
   const files = [];
   for (const p of pending) { const b = await compressImage(p.blob); files.push({ tmp: uid(), blob: b, name: p.name, url: URL.createObjectURL(b), slot: null }); }
-  S.share = { files, tipo: null, i: 0 }; perguntaShare();
+  await lerRascunho();
+  S.share = { files, tipo: null, i: 0, destino: null, alvo: null }; perguntaShare();
 }
 function sharePreview(f) {
   return f.blob.type.startsWith('image/') ? `<img class="share-prev" src="${f.url}" alt="">` : `<div class="share-prev pdf">📄 ${esc(f.name)}</div>`;
 }
+/* Rascunho do lançamento em montagem: sobrevive a sair do app para buscar o comprovante */
+const RASC_KEY = () => 'rascunho:' + CFG.owner;
+let rascTimer = null;
+function salvarRascunho() {
+  if (!F || F.kind !== 'entry') return;
+  clearTimeout(rascTimer);
+  rascTimer = setTimeout(() => {
+    if (!F || F.kind !== 'entry') return;
+    const temAlgo = F.id || parseMoney(F.amount) > 0 || (F.motivo || '').trim() || F.pending.length || F.category || F.origin;
+    if (!temAlgo) return;
+    const c = { ...F, pending: F.pending.map(p => ({ tmp: p.tmp, slot: p.slot, blob: p.blob, name: p.name })), fatSel: F.fatSel ? [...F.fatSel] : null };
+    try { kvSet(RASC_KEY(), { at: Date.now(), F: structuredClone(c) }).catch(() => {}); } catch {}
+  }, 400);
+}
+function limparRascunho() { clearTimeout(rascTimer); S.rascunho = null; kvSet(RASC_KEY(), null).catch(() => {}); }
+async function lerRascunho() {
+  const r = await kvGet(RASC_KEY()).catch(() => null);
+  S.rascunho = r && r.F && Date.now() - r.at < 3 * 864e5 ? r : null;
+  return S.rascunho;
+}
+function rascunhoResumo(r) {
+  const f = r.F, v = parseMoney(f.amount);
+  return `${f.type === 'in' ? '▲' : '▼'} ${esc((f.motivo || '').trim() || (f.type === 'in' ? origemDe(f.origin)?.label : categoriaDe(f.category)?.label) || 'sem descrição')}${v > 0 ? ' · ' + money(v) : ''}${f.id ? ' (editando)' : ''}`;
+}
+function abrirRascunho(extra = []) {
+  const r = S.rascunho; if (!r) return false;
+  F = { ...newEntryState(), ...r.F, kind: 'entry' };
+  F.pending = (r.F.pending || []).map(p => ({ ...p, url: URL.createObjectURL(p.blob) })).concat(extra);
+  F.removed = F.removed || [];
+  if (r.F.fatSel) F.fatSel = new Set(r.F.fatSel);
+  drawEntry(); return true;
+}
 function perguntaShare() {
   const sh = S.share; if (!sh) return;
-  if (!sh.tipo) return openSheet(`
-    <div class="sheet-head"><button class="icon-btn" data-action="share-cancel">✕</button><h2>Arquivo recebido</h2><span></span></div>
+  const head = (t, cont = '') => `<div class="sheet-head"><button class="icon-btn" data-action="share-cancel">✕</button><h2>${t}</h2><span>${cont}</span></div>`;
+  if (!sh.destino) return openSheet(`${head('Arquivo recebido')}
     ${sharePreview(sh.files[0])}${sh.files.length > 1 ? `<p class="muted small center">+${sh.files.length - 1} arquivo(s)</p>` : ''}
+    <p class="center"><b>Esse arquivo é de…</b></p>
+    <div class="share-opts">
+      ${S.rascunho ? `<button class="btn primary" data-action="share-destino" data-k="rascunho">🧩 O lançamento que eu estava montando<small class="share-sub">${rascunhoResumo(S.rascunho)}</small></button>` : ''}
+      <button class="btn ${S.rascunho ? '' : 'primary'}" data-action="share-destino" data-k="novo">📝 Um lançamento novo</button>
+      <button class="btn" data-action="share-destino" data-k="antigo">📂 Um lançamento já salvo</button>
+    </div>`);
+  if (sh.destino === 'antigo' && !sh.alvo) return openSheet(`${head('Qual lançamento?')}
+    <label class="field"><input data-input="share-busca" placeholder="Buscar por nome ou valor" value="${esc(sh.busca || '')}"></label>
+    <div id="share-lista">${shareListaHTML()}</div>`);
+  if (!sh.tipo) return openSheet(`${head('Arquivo recebido')}
+    ${sharePreview(sh.files[0])}
     <p class="center"><b>Isso é de dinheiro que…</b></p>
     <div class="share-opts">
       <button class="btn primary" data-action="share-tipo" data-k="out">▼ Saiu (pagamento / compra)</button>
       <button class="btn" data-action="share-tipo" data-k="in">▲ Entrou (recebimento)</button>
     </div>`);
   const f = sh.files[sh.i];
-  openSheet(`
-    <div class="sheet-head"><button class="icon-btn" data-action="share-cancel">✕</button><h2>Que arquivo é esse?</h2><span>${sh.files.length > 1 ? `${sh.i + 1}/${sh.files.length}` : ''}</span></div>
+  openSheet(`${head('Que arquivo é esse?', sh.files.length > 1 ? `${sh.i + 1}/${sh.files.length}` : '')}
     ${sharePreview(f)}
     <div class="share-opts">
       <button class="btn primary" data-action="share-slot" data-k="nota">🧾 Cupom fiscal / nota fiscal</button>
@@ -1747,12 +1812,22 @@ function perguntaShare() {
     </div>
     <p class="hint info">Cupom ou nota mostra o que foi comprado. O comprovante de pagamento mostra que o dinheiro saiu.</p>`);
 }
+function shareListaHTML() {
+  const q = (S.share?.busca || '').trim().toLowerCase();
+  const l = [...S.entries].filter(e => !ehParcelado(e)).sort((a, b) => b.date.localeCompare(a.date) || (b.updatedAt || 0) - (a.updatedAt || 0))
+    .filter(e => !q || tituloDe(e).toLowerCase().includes(q) || money(e.amount).includes(q) || (e.amount / 100).toFixed(2).replace('.', ',').includes(q)).slice(0, 60);
+  return l.length ? l.map(e => `<div class="row" data-action="share-alvo" data-id="${e.id}" role="button"><span class="dir ${e.type}">${e.type === 'in' ? '▲' : '▼'}</span><span class="row-main"><b>${esc(tituloDe(e))}</b><small>${fmtDate(e.date)}${faltando(e).length ? ' · <span class="miss">falta comprovante</span>' : ''}</small></span><span class="row-end"><b class="${e.type}">${money(e.amount)}</b></span></div>`).join('') : '<p class="muted small">Nada encontrado.</p>';
+}
 function fimShare() {
-  const sh = S.share; S.share = null; closeSheet();
+  const sh = S.share; S.share = null;
+  const extra = sh.files.map(f => ({ tmp: f.tmp, slot: sh.tipo === 'in' ? 'comprovante' : f.slot, blob: f.blob, name: f.name, url: f.url }));
+  if (sh.destino === 'rascunho' && abrirRascunho(extra)) { salvarRascunho(); return toast('Anexado ao lançamento que você estava montando ✓'); }
+  if (sh.destino === 'antigo' && sh.alvo && S.entries.some(e => e.id === sh.alvo)) { openEntry(sh.alvo); F.pending.push(...extra); drawEntry(); return toast('Anexado. Confira e toque em Salvar.'); }
   F = newEntryState({ type: sh.tipo }); F.kind = 'entry';
-  for (const f of sh.files) F.pending.push({ tmp: f.tmp, slot: sh.tipo === 'in' ? 'comprovante' : f.slot, blob: f.blob, name: f.name, url: f.url });
+  F.pending.push(...extra);
   drawEntry(); toast('Arquivo anexado. Agora preencha o lançamento.');
 }
+function seguirShare() { const sh = S.share; if (!sh.tipo) return perguntaShare(); if (sh.tipo === 'in' || sh.i >= sh.files.length) return fimShare(); perguntaShare(); }
 
 /* ---------- Eventos de interface ---------- */
 document.addEventListener('click', async ev => {
@@ -1770,11 +1845,16 @@ document.addEventListener('click', async ev => {
     case 'go-config': location.hash = 'config'; break;
     case 'new-entry': openEntry(null, { date: d.date || today(), eventId: d.event || '' }); break;
     case 'edit-entry': openEntry(d.id); break;
-    case 'share-tipo': if (S.share) { S.share.tipo = d.k; d.k === 'in' ? fimShare() : perguntaShare(); } break;
-    case 'share-slot': if (S.share) { S.share.files[S.share.i].slot = d.k; S.share.i++; S.share.i >= S.share.files.length ? fimShare() : perguntaShare(); } break;
-    case 'share-cancel': if (S.share) { S.share.files.forEach(f => URL.revokeObjectURL(f.url)); S.share = null; } closeSheet(); toast('Arquivo descartado.'); break;
+    case 'share-destino': if (S.share) { const sh = S.share; sh.destino = d.k; if (d.k === 'rascunho') sh.tipo = S.rascunho?.F.type || null; seguirShare(); } break;
+    case 'share-alvo': if (S.share) { const e = S.entries.find(x => x.id === d.id); if (e) { S.share.alvo = e.id; S.share.tipo = e.type; seguirShare(); } } break;
+    case 'share-tipo': if (S.share) { S.share.tipo = d.k; seguirShare(); } break;
+    case 'share-slot': if (S.share) { S.share.files[S.share.i].slot = d.k; S.share.i++; seguirShare(); } break;
+    case 'rasc-continuar': if (await lerRascunho()) abrirRascunho(); else { toast('Esse lançamento não está mais salvo.'); rerender(); } break;
+    case 'rasc-descartar': limparRascunho(); rerender(); toast('Descartado.'); break;
+    case 'share-cancel': if (S.share) { S.share.files.forEach(f => URL.revokeObjectURL(f.url)); S.share = null; } if (F?.kind === 'entry') drawEntry(); else closeSheet(); toast('Arquivo descartado.'); break;
     case 'casal-aba': S.casalAba = d.k; rerender(); break;
     case 'casal-recarregar': S.casal = null; carregarCasal(true); rerender(); break;
+    case 'fat-mes': { F.fatSel = new Set(); F.fatParc = {}; for (const x of faturaCandidates()) if (mesComp(x) === d.k && fatMarcar(x.id, true) === 'cheio') break; fatAtualizar(); redesenharMantendo(); break; }
     case 'fat-todas': { const c = faturaCandidates(), todas = c.every(x => F.fatSel.has(x.id)); F.fatSel = new Set(); F.fatParc = {}; if (!todas) for (const x of c) if (fatMarcar(x.id, true) === 'cheio') break; fatAtualizar(); redesenharMantendo(); break; }
     case 'fat-ajustar': { fatAjustar(); redesenharMantendo(); break; }
     case 'fat-sugerir': { fatSugerir(); redesenharMantendo(); break; }
@@ -1849,7 +1929,9 @@ document.addEventListener('keydown', ev => {
 });
 document.addEventListener('input', ev => {
   const el = ev.target, k = el.dataset.input; if (!k) return;
-  if (k === 'f') { F[el.dataset.k] = el.value; if (el.dataset.k === 'amount' && $('#folha-sum')) $('#folha-sum').innerHTML = folhaSumHTML(); if (el.dataset.k === 'amount' && F.category === 'fatura' && F.type === 'out') { const v = parseMoney(el.value); F.fatAlvo = el.value && !isNaN(v) && v > 0 ? v : null; fatAtualizar(false); } if (el.dataset.k === 'parcelas') { if (+F.jaPagas >= +F.parcelas) F.jaPagas = '0'; drawEntry(); } }
+  if (k === 'cartao-fecha') { const v = el.value.replace(/\D/g, ''); const d = Number(v); if (v === '' || (d >= 1 && d <= 31)) { setting('cartaoFecha', JSON.stringify({ d: v === '' ? 0 : d, at: Date.now() })); markDirty(); S.casal = null; toast(v === '' ? 'Usando a data da compra' : `Fatura fecha dia ${d} ✓`); } return; }
+  if (k === 'share-busca') { if (S.share) { S.share.busca = el.value; const l = $('#share-lista'); if (l) l.innerHTML = shareListaHTML(); } return; }
+  if (k === 'f') { salvarRascunho(); F[el.dataset.k] = el.value; if (el.dataset.k === 'amount' && $('#folha-sum')) $('#folha-sum').innerHTML = folhaSumHTML(); if (el.dataset.k === 'amount' && F.category === 'fatura' && F.type === 'out') { const v = parseMoney(el.value); F.fatAlvo = el.value && !isNaN(v) && v > 0 ? v : null; fatAtualizar(false); } if (el.dataset.k === 'parcelas') { if (+F.jaPagas >= +F.parcelas) F.jaPagas = '0'; drawEntry(); } }
   if (k === 'search') { S.q = el.value; clearTimeout(S._qt); S._qt = setTimeout(() => { const pos = el.selectionStart; rerender(); const s = $('.search'); if (s) { s.focus(); s.setSelectionRange(pos, pos); } }, 250); }
 
 });
