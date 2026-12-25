@@ -3405,7 +3405,16 @@ portalStart = function () { _portalStart3(); setTimeout(backupPortal, 20000); };
    ===================================================================== */
 Object.assign(TIPOS_AG, { obrigacao: ['📋', 'Obrigação'], evento: ['🎉', 'Evento'], lembrete: ['🔔', 'Lembrete'] });
 const ORDEM_TIPOS = ['obrigacao', 'compromisso', 'evento', 'lembrete', 'aniversario', 'especial'];
-const REPETE = { nao: 'Não repete', semanal: 'Toda semana', mensal: 'Todo mês', anual: 'Todo ano' };
+const REPETE = { nao: 'Não repete', semanal: 'Toda semana', mensal: 'Todo mês (mesmo dia)', mensalDia: 'Todo mês (mesmo dia da semana)', anual: 'Todo ano' };
+const DIAS_EXT = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
+const ORD_TXT = { 1: '1º', 2: '2º', 3: '3º', 4: '4º', '-1': 'último' };
+const ordFem = (n, wd) => (wd === 0 || wd === 6) ? ORD_TXT[n] : ({ 1: '1ª', 2: '2ª', 3: '3ª', 4: '4ª', '-1': 'última' })[n];
+function nthPadrao(ds) { const d = +ds.slice(8), [y, m] = ds.split('-').map(Number), ult = new Date(y, m, 0).getDate(); return d + 7 > ult ? -1 : Math.ceil(d / 7); }
+function repeteTxt(e) {
+  const r = repeteDe(e); if (r !== 'mensalDia') return REPETE[r] || '';
+  const wd = new Date(e.data + 'T12:00').getDay(), n = e.nth || nthPadrao(e.data);
+  return `${(wd === 0 || wd === 6) ? 'todo' : 'toda'} ${ordFem(n, wd)} ${DIAS_EXT[wd]} do mês`;
+}
 const repeteDe = e => e.repete || (e.anual ? 'anual' : 'nao');
 PORTAL_VIEWS.push('cal');
 VIEWS.cal = renderCalCasal;
@@ -3417,6 +3426,13 @@ function diasDoMes(e, mes) {
   if (e.data.slice(0, 7) > mes && r !== 'nao') return [];
   if (r === 'nao') return e.data.slice(0, 7) === mes ? [e.data] : [];
   if (r === 'anual') { const d = `${mes}-${e.data.slice(8)}`; return e.data.slice(5, 7) === mes.slice(5) && d >= e.data ? [d] : []; }
+  if (r === 'mensalDia') {
+    const wd = new Date(e.data + 'T12:00').getDay(), n = e.nth || nthPadrao(e.data);
+    const pri = new Date(y, m - 1, 1).getDay(), primeiro = 1 + ((wd - pri + 7) % 7);
+    let dia = n > 0 ? primeiro + (n - 1) * 7 : (() => { let x = primeiro; while (x + 7 <= ult) x += 7; return x; })();
+    if (dia > ult) return [];
+    const d = `${mes}-${pad(dia)}`; return d >= e.data ? [d] : [];
+  }
   if (r === 'mensal') { const d = `${mes}-${pad(Math.min(+e.data.slice(8), ult))}`; return d >= e.data ? [d] : []; }
   if (r === 'semanal') {
     const out = [], base = new Date(e.data + 'T12:00'), w = base.getDay();
@@ -3470,7 +3486,7 @@ function renderCalCasal() {
     const ob = e.tipo === 'obrigacao', ok = feitoEm(e, dia);
     return `<div class="row ag-item ${ok ? 'done' : ''}">
       ${ob ? `<input type="checkbox" class="big-check" data-input="ob-feito" data-id="${e.id}" data-d="${dia}" ${ok ? 'checked' : ''} aria-label="Feito">` : `<span class="dir ev">${TIPOS_AG[e.tipo]?.[0] || '📌'}</span>`}
-      <span class="row-main" data-action="ag-edit" data-id="${e.id}"><b>${ob ? '📋 ' : ''}${esc(e.titulo)}</b><small>${e.hora ? esc(e.hora) + ' · ' : ''}${TIPOS_AG[e.tipo]?.[1] || ''}${repeteDe(e) !== 'nao' ? ' · ' + REPETE[repeteDe(e)].toLowerCase() : ''}${e.quem && e.quem !== 'ambos' ? ' · ' + esc(e.quem) : ''}${ok && e.feitoPor?.[dia] ? ` · feito por ${esc(e.feitoPor[dia])}` : ''}</small>${e.nota ? `<small class="muted">${esc(e.nota)}</small>` : ''}</span></div>`;
+      <span class="row-main" data-action="ag-edit" data-id="${e.id}"><b>${ob ? '📋 ' : ''}${esc(e.titulo)}</b><small>${e.hora ? esc(e.hora) + ' · ' : ''}${TIPOS_AG[e.tipo]?.[1] || ''}${repeteDe(e) !== 'nao' ? ' · ' + repeteTxt(e).toLowerCase() : ''}${e.quem && e.quem !== 'ambos' ? ' · ' + esc(e.quem) : ''}${ok && e.feitoPor?.[dia] ? ` · feito por ${esc(e.feitoPor[dia])}` : ''}</small>${e.nota ? `<small class="muted">${esc(e.nota)}</small>` : ''}</span></div>`;
   }).join('') || `<p class="muted center">Nada marcado neste dia.</p>`}
   <p class="muted small center">Compartilhado: o que um marca, o outro vê. Os lembretes avisam na véspera e no dia, quando o app é aberto.</p>`;
 }
@@ -3478,21 +3494,28 @@ function renderCalCasal() {
 /* Formulário da agenda com os novos tipos e repetição */
 agForm = function (id, dataPadrao) {
   const e = id ? P.agenda.find(x => x.id === id) : null;
-  F = { kind: 'ag', id: e?.id || null, titulo: e?.titulo || '', data: e?.data || dataPadrao || today(), hora: e?.hora || '', tipo: e?.tipo || 'compromisso', repete: e ? repeteDe(e) : 'nao', quem: e?.quem || 'ambos', nota: e?.nota || '', feitos: e?.feitos || [], feitoPor: e?.feitoPor || {} };
+  F = { kind: 'ag', id: e?.id || null, titulo: e?.titulo || '', data: e?.data || dataPadrao || today(), hora: e?.hora || '', tipo: e?.tipo || 'compromisso', repete: e ? repeteDe(e) : 'nao', nth: e?.nth || 0, quem: e?.quem || 'ambos', nota: e?.nota || '', feitos: e?.feitos || [], feitoPor: e?.feitoPor || {} };
+  agDesenhar();
+};
+function agDesenhar() {
+  const e = F.id ? P.agenda.find(x => x.id === F.id) : null;
+  const sh = $('#sheet'), y = sh?.classList.contains('open') ? sh.scrollTop : 0;
   sheet(e ? 'Editar' : 'Novo no calendário', `
     ${fld('O quê', 'titulo', F.titulo, 'maxlength="80" placeholder="Ex.: Pagar a luz, dentista, aniversário da mãe…"')}
     <div class="chips wrap">${ORDEM_TIPOS.map(k => `<button class="chip ${F.tipo === k ? 'on' : ''}" data-action="f-chip" data-g="tipo" data-k="${k}">${TIPOS_AG[k][0]} ${TIPOS_AG[k][1]}</button>`).join('')}</div>
     <div class="grid2">${fld('Data', 'data', F.data, 'type="date"')}${fld('Hora (opcional)', 'hora', F.hora, 'type="time"')}</div>
     <div class="field"><span>Repete</span><div class="chips wrap">${Object.entries(REPETE).map(([k, l]) => `<button class="chip ${F.repete === k ? 'on' : ''}" data-action="f-chip" data-g="repete" data-k="${k}">${l}</button>`).join('')}</div></div>
+    ${F.repete === 'mensalDia' && okDate(F.data) ? (() => { const wd = new Date(F.data + 'T12:00').getDay(), n = F.nth || nthPadrao(F.data); return `<div class="field"><span>Qual ${DIAS_EXT[wd]} do mês? <small class="muted">(o dia da semana vem da data escolhida)</small></span><div class="chips wrap">${[1, 2, 3, 4, -1].map(k => `<button class="chip ${n === k ? 'on' : ''}" data-action="ag-nth" data-k="${k}">${ordFem(k, wd)} ${DIAS_EXT[wd]}</button>`).join('')}</div><p class="hint info">Vai aparecer ${repeteTxt({ data: F.data, repete: 'mensalDia', nth: n })}. Próximas: ${[0, 1, 2].map(i => diasDoMes({ data: F.data, repete: 'mensalDia', nth: n }, shiftMonth(F.data.slice(0, 7), i))[0]).filter(Boolean).map(d => d.slice(8) + '/' + d.slice(5, 7)).join(', ')}</p></div>`; })() : ''}
     <div class="field"><span>Para quem</span><div class="chips">${['ambos', 'Henrique', 'Paula'].map(p => `<button class="chip ${F.quem === p ? 'on' : ''}" data-action="f-chip" data-g="quem" data-k="${p}">${p === 'ambos' ? 'Os dois' : p}</button>`).join('')}</div></div>
     ${area('Observação', 'nota', F.nota, 'maxlength="500"')}
     <p class="hint info">📋 Obrigação ganha um quadradinho para marcar como feita (ex.: pagar conta, levar o carro na revisão). Se passar do dia sem marcar, aparece como atrasada.</p>`,
     `${e ? '<button class="btn ghost danger" data-action="ag-del">Apagar</button>' : ''}<button class="btn primary grow" data-action="ag-salvar">Salvar</button>`);
-};
+  if (y) sh.scrollTop = y;
+}
 agSalvar = async function () {
   if (!F.titulo.trim()) return toast('Escreva o que é.'); if (!okDate(F.data)) return toast('Data inválida.');
   const o = { id: F.id || novoId(), titulo: F.titulo.trim().slice(0, 80), data: F.data, hora: /^\d\d:\d\d$/.test(F.hora) ? F.hora : '', tipo: TIPOS_AG[F.tipo] ? F.tipo : 'compromisso',
-    repete: REPETE[F.repete] ? F.repete : 'nao', anual: F.repete === 'anual', quem: F.quem, nota: F.nota.slice(0, 500), feitos: (F.feitos || []).filter(okDate).slice(-120), feitoPor: F.feitoPor || {}, autor: SESSION.user, em: Date.now() };
+    repete: REPETE[F.repete] ? F.repete : 'nao', nth: F.repete === 'mensalDia' ? (F.nth || nthPadrao(F.data)) : 0, anual: F.repete === 'anual', quem: F.quem, nota: F.nota.slice(0, 500), feitos: (F.feitos || []).filter(okDate).slice(-120), feitoPor: F.feitoPor || {}, autor: SESSION.user, em: Date.now() };
   if (await portalSave('agenda', o, 'Salvo no calendário ✓')) { closeSheet(); P.calDia = o.data; P.calMes = o.data.slice(0, 7); rerender(); }
 };
 /* Lembretes: obrigações pendentes também avisam */
@@ -3739,6 +3762,9 @@ function plDel(id) { const d = plDados(); delete d.itens[id]; d.del[id] = Date.n
 function plDia(ds = today()) { return plGet('dia-' + ds) || { id: 'dia-' + ds, m: 'dia', ds }; }
 function plDiaSet(ds, patch) { return plSet({ ...plDia(ds), ...patch }); }
 function plCfg() { return { agua: 8, cor: '', modulos: null, fonte: 1, ...(plGet('cfg')?.v || {}) }; }
+function aguaCfg() { const c = plCfg(); const meta = +c.aguaMl > 0 ? +c.aguaMl : (+c.agua > 0 ? +c.agua * 250 : 2000); const copo = +c.copoMl > 0 ? +c.copoMl : 250; return { meta, copo, copos: Math.max(1, Math.ceil(meta / copo)) }; }
+const mlTxt = ml => ml >= 1000 ? `${(ml / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 2 })} L` : `${Math.round(ml)} ml`;
+const aguaMlDia = d => (+d.agua || 0) * (+d.copo || aguaCfg().copo);
 function plCfgSet(patch) { plSet({ id: 'cfg', m: 'cfg', v: { ...plCfg(), ...patch } }); }
 
 /* sincronização junto com as finanças pessoais (arquivo privado de cada um no Drive) */
@@ -3775,7 +3801,7 @@ const humEmoji = k => (HUM.find(h => h[0] === String(k)) || [])[1] || '';
 
 /* ---------- Módulos ---------- */
 const PL_MODS = [
-  ['hoje', '🏠', 'Hoje'], ['tarefas', '✅', 'Tarefas'], ['habitos', '🌱', 'Hábitos'], ['rotinas', '⏰', 'Rotinas'],
+  ['hoje', '🏠', 'Hoje'], ['tarefas', '✅', 'Tarefas'], ['habitos', '🌱', 'Hábitos'], ['academia', '🏋️', 'Academia'], ['rotinas', '⏰', 'Rotinas'],
   ['agenda', '📅', 'Agenda'], ['objetivos', '🎯', 'Objetivos'], ['estudos', '📚', 'Estudos'], ['trabalho', '💼', 'Trabalho'],
   ['casa', '🏡', 'Casa'], ['saude', '💪', 'Saúde'], ['autocuidado', '💇', 'Autocuidado'], ['feminina', '❤️', 'Saúde feminina'],
   ['espiritual', '📖', 'Espiritual'], ['diario', '📔', 'Diário'], ['humor', '😊', 'Humor'], ['hobbies', '🎨', 'Hobbies'],
@@ -3928,6 +3954,167 @@ function renderPlHabitos() {
 }
 function habitoForm(id) { openSheetHabito(id ? { ...plGet(id) } : { m: 'habito', nome: '', icone: '🌱', semana: [], dias: {} }, id); }
 
+/* ---------- Academia ---------- */
+const TECNICAS = ['Normal', 'Drop-set', 'Rest-pause', 'Isometria (pausa)', 'Bi-set', 'Super-série', 'Pirâmide', 'Até a falha', 'Negativa lenta', 'Parciais alongadas', 'Cluster'];
+const TEC_INFO = {
+  'Drop-set': 'Na última série, ao falhar, tire 20–30% da carga e continue sem descanso.',
+  'Rest-pause': 'Ao falhar, descanse 10–15 s e faça mais repetições com a mesma carga (1–2 vezes).',
+  'Isometria (pausa)': 'Segure 1–3 s parado no ponto indicado (no topo ou na parte alongada).',
+  'Bi-set': 'Dois exercícios seguidos, sem descanso entre eles; descansa só depois do segundo.',
+  'Super-série': 'Dois exercícios de músculos opostos seguidos (ex.: bíceps e tríceps).',
+  'Pirâmide': 'Aumenta a carga e diminui as repetições a cada série.',
+  'Até a falha': 'Vá até não conseguir mais uma repetição com boa execução.',
+  'Negativa lenta': 'Desça em 3–4 s controlando o peso.',
+  'Parciais alongadas': 'Ao falhar, faça meias-repetições só na parte em que o músculo está alongado.',
+  'Cluster': 'Divida a série em blocos curtos com 10–20 s de pausa entre eles.',
+};
+const E = (nome, series, reps, desc, tec = 'Normal', obs = '') => ({ nome, series, reps, carga: '', desc, tec, obs });
+const OBS_GERAL = 'Pare a 0–2 repetições da falha. Quando fizer o topo da faixa em todas as séries, aumente a carga.';
+function treinosSugeridos(dono) {
+  const P2 = dono === 'Paula';
+  if (P2) return [
+    { nome: 'Inferiores A — glúteos e quadríceps', dias: [1], ex: [
+      E('Agachamento livre (ou no Smith)', 4, '6–10', '2–3 min', 'Normal', 'Desça o máximo que conseguir mantendo a coluna neutra. Trabalha glúteo e quadríceps.'),
+      E('Hip thrust com barra', 4, '8–12', '2 min', 'Isometria (pausa)', 'Segure 1–2 s lá em cima apertando o glúteo.'),
+      E('Leg press 45°', 3, '10–15', '90 s', 'Normal', 'Pés na altura média da plataforma.'),
+      E('Cadeira extensora', 3, '12–15', '90 s', 'Drop-set', 'Drop-set só na última série.'),
+      E('Cadeira abdutora', 3, '15–20', '60–90 s', 'Normal', 'Tronco levemente inclinado à frente pega mais o glúteo.'),
+      E('Panturrilha em pé', 3, '10–15', '60–90 s', 'Isometria (pausa)', 'Pausa de 2 s embaixo, com a panturrilha alongada. Em pé dá mais resultado que sentado.'),
+    ] },
+    { nome: 'Superiores A — costas, peito, ombros e braços', dias: [2], ex: [
+      E('Puxada frontal (pulldown)', 3, '8–12', '2 min', 'Normal', 'Puxe a barra até o queixo, cotovelos para baixo.'),
+      E('Supino com halteres (ou máquina)', 3, '8–12', '2 min'),
+      E('Remada baixa no cabo', 3, '10–12', '90 s', 'Normal', 'Deixe as escápulas irem à frente no alongamento.'),
+      E('Desenvolvimento com halteres', 3, '10–12', '90 s'),
+      E('Elevação lateral', 3, '12–15', '60–90 s'),
+      E('Tríceps francês no cabo (acima da cabeça)', 2, '10–15', '90 s', 'Normal', 'Braço acima da cabeça faz o tríceps crescer mais que na polia comum.'),
+      E('Rosca direta com halteres', 2, '10–15', '90 s'),
+    ] },
+    { nome: 'Inferiores B — posterior de coxa e glúteos', dias: [4], ex: [
+      E('Levantamento terra romeno (stiff)', 4, '8–10', '2–3 min', 'Negativa lenta', 'Quadril para trás, joelhos levemente dobrados, desça em 3 s.'),
+      E('Agachamento búlgaro', 3, '8–12 cada perna', '90 s–2 min', 'Normal', 'Tronco inclinado à frente foca mais no glúteo.'),
+      E('Cadeira flexora sentada', 3, '10–15', '90 s', 'Normal', 'A sentada faz o posterior crescer mais que a deitada.'),
+      E('Hip thrust na máquina ou Smith', 3, '10–15', '90 s', 'Rest-pause', 'Rest-pause na última série.'),
+      E('Glúteo no cabo (coice)', 3, '12–15 cada perna', '60–90 s'),
+      E('Panturrilha em pé', 3, '10–15', '60–90 s', 'Isometria (pausa)', 'Pausa de 2 s embaixo.'),
+    ] },
+    { nome: 'Corpo todo — glúteos + superiores B', dias: [5], ex: [
+      E('Agachamento sumô com halter', 3, '10–12', '2 min', 'Normal', 'Pés afastados e pontas para fora: glúteo e adutores.'),
+      E('Hip thrust com barra', 3, '8–12', '2 min', 'Isometria (pausa)', 'Pausa de 1–2 s no topo.'),
+      E('Cadeira flexora sentada', 3, '12–15', '90 s'),
+      E('Cadeira extensora', 2, '15', '90 s', 'Isometria (pausa)', 'Segure 2 s com a perna esticada.'),
+      E('Remada curvada com halteres', 3, '10–12', '90 s'),
+      E('Supino inclinado com halteres', 3, '10–12', '90 s'),
+      E('Elevação lateral', 2, '15', '60 s'),
+      E('Abdominal no cabo ou máquina', 3, '12–15', '60 s'),
+    ] },
+  ];
+  return [
+    { nome: 'Superiores A — peito, ombros e tríceps', dias: [1], ex: [
+      E('Supino reto com barra', 4, '6–10', '2–3 min', 'Normal', 'Exercício principal do dia: busque aumentar a carga toda semana.'),
+      E('Supino inclinado com halteres', 3, '8–12', '2 min'),
+      E('Desenvolvimento com halteres', 3, '8–10', '2 min'),
+      E('Elevação lateral', 4, '12–15', '60–90 s', 'Drop-set', 'Drop-set na última série.'),
+      E('Crucifixo no cabo (ou peck deck)', 3, '12–15', '90 s', 'Isometria (pausa)', 'Pausa de 1 s com o peito bem alongado.'),
+      E('Tríceps francês no cabo (acima da cabeça)', 3, '10–12', '90 s', 'Normal', 'Braço acima da cabeça faz o tríceps crescer mais que na polia comum.'),
+      E('Tríceps na polia com corda', 2, '12–15', '60–90 s', 'Rest-pause', 'Rest-pause na última série.'),
+    ] },
+    { nome: 'Inferiores A — quadríceps', dias: [2], ex: [
+      E('Agachamento livre', 4, '6–10', '3 min', 'Normal', 'Desça o máximo com a coluna neutra.'),
+      E('Leg press 45°', 3, '10–12', '2 min'),
+      E('Cadeira extensora', 3, '12–15', '90 s', 'Drop-set', 'Drop-set na última série.'),
+      E('Cadeira flexora sentada', 3, '10–12', '90 s', 'Normal', 'A sentada faz o posterior crescer mais que a deitada.'),
+      E('Panturrilha em pé', 4, '10–15', '60–90 s', 'Isometria (pausa)', 'Pausa de 2 s embaixo, alongado.'),
+      E('Abdominal no cabo', 3, '12–15', '60 s'),
+    ] },
+    { nome: 'Superiores B — costas e bíceps', dias: [4], ex: [
+      E('Barra fixa (ou puxada frontal)', 4, '6–10', '2–3 min', 'Normal', 'Se fizer mais de 10, use peso extra.'),
+      E('Remada curvada com barra', 4, '8–10', '2 min'),
+      E('Remada unilateral com halter (serrote)', 3, '10–12', '90 s', 'Normal', 'Deixe o ombro descer no alongamento.'),
+      E('Crucifixo inverso (posterior de ombro)', 3, '12–15', '60–90 s'),
+      E('Rosca direta com barra', 3, '8–12', '90 s–2 min', 'Negativa lenta', 'Descida em 3 s, carga pesada.'),
+      E('Rosca inclinada com halteres', 3, '10–12', '90 s', 'Normal', 'Braço atrás do corpo alonga o bíceps.'),
+      E('Rosca martelo', 2, '10–12', '60–90 s', 'Rest-pause', 'Rest-pause na última série.'),
+    ] },
+    { nome: 'Superiores C + posterior de coxa', dias: [5], ex: [
+      E('Levantamento terra romeno (stiff)', 3, '8–10', '2–3 min', 'Negativa lenta', 'Quadril para trás, desça em 3 s.'),
+      E('Agachamento búlgaro', 3, '8–12 cada perna', '90 s–2 min'),
+      E('Cadeira flexora sentada', 3, '10–12', '90 s'),
+      E('Supino inclinado na máquina', 3, '8–12', '2 min'),
+      E('Puxada frontal pegada neutra', 3, '8–12', '2 min'),
+      E('Elevação lateral no cabo', 3, '12–15', '60–90 s'),
+      E('Rosca alternada + tríceps testa', 3, '10–12', '90 s', 'Bi-set', 'Faça os dois seguidos e descanse só depois.'),
+      E('Panturrilha em pé', 3, '10–15', '60–90 s', 'Isometria (pausa)'),
+    ] },
+  ];
+}
+function semearTreinos() {
+  if (plGet('acad-seed')) return;
+  treinosSugeridos(CFG.owner).forEach((t, i) => plSet({ m: 'treino', nome: t.nome, dias: t.dias, ord: i, ex: t.ex.map(x => ({ ...x, id: uid() })), feitos: {} }));
+  plSet({ id: 'acad-seed', m: 'acadseed', em: Date.now() });
+}
+const treinosDoDia = ds => { const d = new Date(ds + 'T12:00').getDay(); return plTodos('treino').filter(t => (t.dias || []).includes(d)).sort((a, b) => (a.ord || 0) - (b.ord || 0)); };
+const treinoProg = (t, ds) => (t.ex || []).length ? ((t.feitos || {})[ds] || []).filter(id => t.ex.some(x => x.id === id)).length / t.ex.length : 0;
+const exResumo = x => [x.series && x.reps ? `${x.series}×${x.reps}` : '', x.carga ? `${x.carga} kg` : '', x.desc ? `⏱ ${x.desc}` : '', x.tec && x.tec !== 'Normal' ? `⚡ ${x.tec}` : ''].filter(Boolean).join(' · ');
+function exLinhaHoje(t, x, ds) {
+  const ok = ((t.feitos || {})[ds] || []).includes(x.id);
+  const ult = (x.hist || []).slice(-2), sub = ult.length === 2 ? (+ult[1].carga > +ult[0].carga ? ' ↑' : +ult[1].carga < +ult[0].carga ? ' ↓' : '') : '';
+  return `<div class="row item acad-ex ${ok ? 'done' : ''}">
+    <input type="checkbox" class="big-check" data-input="pl-acad-feito" data-t="${t.id}" data-x="${x.id}" data-ds="${ds}" ${ok ? 'checked' : ''}>
+    <span class="row-main" data-action="pl-ex-edit" data-t="${t.id}" data-x="${x.id}"><b>${esc(x.nome)}</b><small>${esc(exResumo(x))}${sub}</small>${x.obs ? `<small class="muted">${esc(x.obs)}</small>` : ''}</span>
+    <label class="acad-kg"><input inputmode="decimal" value="${esc(x.carga || '')}" placeholder="kg" data-input="pl-acad-carga" data-t="${t.id}" data-x="${x.id}"><small>kg</small></label></div>`;
+}
+function renderPlAcademia() {
+  semearTreinos();
+  const ds = PL.diaAcad || today(), hoje = treinosDoDia(ds), todos = plTodos('treino').sort((a, b) => (a.ord || 0) - (b.ord || 0));
+  const sem = [1, 2, 3, 4, 5, 6, 0];
+  return `${monthDia(ds, 'pl-acad-dia').replace('disabled', '')}
+    ${hoje.length ? hoje.map(t => { const p = treinoProg(t, ds); return plSec(`🏋️ ${esc(t.nome)}`, `<div class="pl-barra"><i style="width:${Math.round(p * 100)}%"></i></div><small class="muted">${((t.feitos || {})[ds] || []).length} de ${t.ex.length} exercícios${p >= 1 ? ' · treino concluído 💪' : ''}</small>${t.ex.map(x => exLinhaHoje(t, x, ds)).join('')}`, `<button class="link" data-action="pl-treino-edit" data-id="${t.id}">editar</button>`); }).join('')
+      : `<div class="card center"><div class="pl-grande">😴</div><b>${ds === today() ? 'Hoje' : fmtCurta(ds)} é dia de descanso</b><p class="muted small">Descansar também faz o músculo crescer.</p></div>`}
+    ${plSec('Semana', `<div class="pl-crono">${sem.map(d => { const ts = todos.filter(t => (t.dias || []).includes(d)); return `<div class="${new Date(ds + 'T12:00').getDay() === d ? 'hoje' : ''}"><b>${DSEM[d]}</b>${ts.map(t => `<span>${esc(t.nome.split('—')[0].trim())}</span>`).join('') || '<span class="muted">descanso</span>'}</div>`; }).join('')}</div>`)}
+    ${plSec('📋 Meus treinos', (todos.map(t => `<div class="row" data-action="pl-treino-edit" data-id="${t.id}" role="button"><span class="row-main"><b>${esc(t.nome)}</b><small>${(t.dias || []).map(d => DSEM[d]).join(', ') || 'sem dia'} · ${t.ex.length} exercícios · ${t.ex.reduce((s2, x) => s2 + (+x.series || 0), 0)} séries</small></span><span class="muted">›</span></div>`).join('') || '<p class="muted small">Nenhum treino.</p>')
+      + `<button class="btn ghost full" data-action="pl-treino-edit" data-id="">＋ Novo treino</button><button class="link" data-action="pl-acad-restaurar">restaurar o treino sugerido</button>`)}
+    <details class="card acad-ciencia"><summary><b>🔬 Por que o treino foi montado assim</b></summary>
+      <ul>
+        <li><b>Cada músculo 2× por semana:</b> treinar um músculo pelo menos 2 vezes na semana dá mais resultado do que 1 vez.</li>
+        <li><b>10 ou mais séries por músculo na semana:</b> mais séries semanais tendem a dar mais crescimento; o foco ${CFG.owner === 'Paula' ? '(glúteos e pernas)' : '(peito, costas, ombros e braços)'} recebe mais séries.</li>
+        <li><b>Perto da falha:</b> com cargas leves ou pesadas o ganho de músculo é parecido, desde que a série termine perto da falha. Carga pesada dá mais força.</li>
+        <li><b>Descanso de 2–3 min nos exercícios grandes:</b> descansar mais de 60 s entre séries rende um pouco mais.</li>
+        <li><b>Músculo alongado:</b> flexora sentada, tríceps acima da cabeça e panturrilha em pé deram mais crescimento que as versões "encurtadas".</li>
+        <li><b>Glúteo:</b> hip thrust e agachamento deram crescimento de glúteo parecido; o agachamento ainda pega mais coxa, por isso os dois estão no treino.</li>
+        ${CFG.owner === 'Paula' ? '<li><b>Mulheres e homens</b> ganham músculo em proporção parecida com o mesmo treino.</li>' : ''}
+      </ul>
+      <p class="muted small">${OBS_GERAL} Os pesos começam vazios para você preencher. É uma sugestão geral: se tiver dor, lesão ou alguma condição de saúde, ajuste com um profissional de educação física.</p>
+    </details>`;
+}
+function treinoForm(id) { const t = id ? JSON.parse(JSON.stringify(plGet(id))) : { m: 'treino', nome: '', dias: [], ex: [], feitos: {}, ord: Date.now() }; F = { kind: 'pltreino', o: t }; drawTreinoForm(); }
+function drawTreinoForm() {
+  const t = F.o;
+  openSheet(`<div class="sheet-head"><button class="icon-btn" data-action="close-sheet">✕</button><h2>${t.id ? 'Treino' : 'Novo treino'}</h2><span></span></div>
+    <label class="field"><span>Nome</span><input value="${esc(t.nome)}" maxlength="70" placeholder="ex.: Treino A — peito e tríceps" data-input="pl-trf" data-k="nome"></label>
+    <div class="field"><span>Dias da semana</span><div class="chips wrap">${[1, 2, 3, 4, 5, 6, 0].map(i => `<button class="chip ${(t.dias || []).includes(i) ? 'on' : ''}" data-action="pl-trf-dia" data-k="${i}">${DSEM[i]}</button>`).join('')}</div></div>
+    <h3 class="section">Exercícios <small class="muted">${t.ex.reduce((s2, x) => s2 + (+x.series || 0), 0)} séries</small></h3>
+    ${t.ex.map((x, i) => `<div class="row item"><span class="row-main" data-action="pl-trf-ex" data-i="${i}"><b>${i + 1}. ${esc(x.nome)}</b><small>${esc(exResumo(x))}</small></span><button class="icon-btn" data-action="pl-trf-mover" data-i="${i}" data-d="-1" ${i === 0 ? 'disabled' : ''}>↑</button><button class="icon-btn" data-action="pl-trf-mover" data-i="${i}" data-d="1" ${i === t.ex.length - 1 ? 'disabled' : ''}>↓</button></div>`).join('') || '<p class="muted small">Nenhum exercício ainda.</p>'}
+    <button class="btn ghost full" data-action="pl-trf-ex" data-i="-1">＋ Adicionar exercício</button>
+    <div class="sheet-actions">${t.id ? '<button class="btn ghost danger" data-action="pl-trf-del">Apagar treino</button>' : ''}<button class="btn primary grow" data-action="pl-trf-salvar">Salvar</button></div>`);
+}
+function exForm(i) {
+  const x = i >= 0 ? { ...F.o.ex[i] } : { id: uid(), nome: '', series: 3, reps: '8–12', carga: '', desc: '90 s', tec: 'Normal', obs: '', hist: [] };
+  F.ex = { i, x }; drawExForm();
+}
+function drawExForm() {
+  const { x, i } = F.ex, hist = (x.hist || []).slice(-6).reverse(), rec = (x.hist || []).reduce((m, h) => Math.max(m, +h.carga || 0), 0);
+  openSheet(`<div class="sheet-head"><button class="icon-btn" data-action="pl-exf-voltar">‹</button><h2>Exercício</h2><span></span></div>
+    <label class="field"><span>Exercício</span><input value="${esc(x.nome)}" maxlength="70" data-input="pl-exf" data-k="nome"></label>
+    <div class="grid2"><label class="field"><span>Séries</span><input inputmode="numeric" value="${esc(x.series)}" data-input="pl-exf" data-k="series"></label><label class="field"><span>Repetições</span><input value="${esc(x.reps)}" placeholder="8–12" data-input="pl-exf" data-k="reps"></label></div>
+    <div class="grid2"><label class="field"><span>Carga (kg)</span><input inputmode="decimal" value="${esc(x.carga)}" data-input="pl-exf" data-k="carga"></label><label class="field"><span>Descanso</span><input value="${esc(x.desc)}" placeholder="90 s" data-input="pl-exf" data-k="desc"></label></div>
+    <div class="field"><span>Técnica / estratégia</span><div class="chips wrap">${TECNICAS.map(tc => `<button class="chip ${x.tec === tc ? 'on' : ''}" data-action="pl-exf-tec" data-k="${tc}">${tc}</button>`).join('')}</div>${TEC_INFO[x.tec] ? `<p class="hint info">${TEC_INFO[x.tec]}</p>` : ''}</div>
+    <label class="field"><span>Observações</span><textarea rows="3" data-input="pl-exf" data-k="obs" placeholder="ex.: banco no 3, pegada fechada">${esc(x.obs || '')}</textarea></label>
+    ${hist.length ? `<h3 class="section">Histórico de carga${rec ? ` · recorde ${rec} kg` : ''}</h3>${hist.map(h => `<div class="casal-linha"><span>${fmtCurta(h.ds)}</span><b>${esc(h.carga)} kg</b></div>`).join('')}` : ''}
+    <div class="sheet-actions">${i >= 0 ? '<button class="btn ghost danger" data-action="pl-exf-del">Remover</button>' : ''}<button class="btn primary grow" data-action="pl-exf-ok">${i >= 0 ? 'Ok' : 'Adicionar'}</button></div>`);
+}
+function registrarCarga(ex, v) { if (v === '' || v == null || String(v) === String(ex.carga)) { ex.carga = v; return; } ex.carga = v; const h = [...(ex.hist || [])]; const ds = today(); if (h.length && h[h.length - 1].ds === ds) h[h.length - 1].carga = v; else h.push({ ds, carga: v }); ex.hist = h.slice(-60); }
+
 /* ---------- Rotinas (checklist que zera todo dia) ---------- */
 const ROT_MOMENTOS = [['manha', '🌅 Manhã'], ['tarde', '☀️ Tarde'], ['noite', '🌙 Noite'], ['casa', '🧹 Faxina diária'], ['outra', '✨ Personalizada']];
 const ROT_MODELOS = { manha: ['Beber um copo de água', 'Arrumar a cama', 'Oração / devocional', 'Café da manhã', 'Skincare da manhã'], noite: ['Separar a roupa de amanhã', 'Skincare da noite', 'Revisar o dia', 'Celular longe 30 min antes de dormir'], casa: ['Lavar a louça', 'Varrer a cozinha', 'Recolher o lixo', 'Limpar a pia do banheiro', 'Arrumar a sala'], tarde: ['Almoço', 'Pausa de 10 min', 'Beber água'] };
@@ -3996,13 +4183,12 @@ function renderPlSaude() {
   const ult = plTodos('medida').sort((a, b) => String(b.data).localeCompare(String(a.data)));
   const pesos = ult.filter(x => x.peso).slice(0, 8).reverse();
   return `${monthDia(ds, 'pl-saude-dia')}
-    ${plSec('💧 Água', `<div class="pl-agua">${[...Array(Math.max(cfg.agua, +d.agua || 0))].map((_, i) => `<button class="${i < (+d.agua || 0) ? 'on' : ''}" data-action="pl-agua" data-ds="${ds}" data-k="${i + 1}">💧</button>`).join('')}</div><small class="muted">${+d.agua || 0} de ${cfg.agua} copos</small>`)}
+    ${plSec('💧 Água', `<div class="pl-agua">${[...Array(Math.max(aguaCfg().copos, +d.agua || 0))].map((_, i) => `<button class="${i < (+d.agua || 0) ? 'on' : ''}" data-action="pl-agua" data-ds="${ds}" data-k="${i + 1}">💧</button>`).join('')}</div><small class="muted">${mlTxt(aguaMlDia(d))} de ${mlTxt(aguaCfg().meta)} · ${+d.agua || 0} de ${aguaCfg().copos} copos de ${aguaCfg().copo} ml</small>`, '<button class="link" data-action="pl-ir" data-k="config">mudar meta</button>')}
     ${plSec('😴 Sono', `<div class="grid2"><label class="field"><span>Horas dormidas</span><input inputmode="decimal" value="${esc(d.sono || '')}" data-input="pl-dia" data-ds="${ds}" data-k="sono" placeholder="7,5"></label><label class="field"><span>Qualidade (1–5)</span><input inputmode="numeric" value="${esc(d.sonoQ || '')}" data-input="pl-dia" data-ds="${ds}" data-k="sonoQ"></label></div>`)}
     ${plSec('🙂 Humor', humorPicker(ds))}
     ${plSec('🤕 Dor e sintomas', `<div class="field"><span>Dor (0 = nenhuma, 10 = muita)</span><div class="chips wrap">${[...Array(11)].map((_, i) => `<button class="chip ${String(d.dor ?? '') === String(i) ? 'on' : ''}" data-action="pl-dia-set" data-ds="${ds}" data-k="dor" data-v="${i}">${i}</button>`).join('')}</div></div>
       <label class="field"><span>Onde dói / sintomas</span><input value="${esc(d.sintomas || '')}" maxlength="200" data-input="pl-dia" data-ds="${ds}" data-k="sintomas" placeholder="ex.: dor de cabeça, enjoo"></label>`)}
     ${plSec('⚖️ Peso e medidas', `${pesos.length > 1 ? `<div class="pl-spark">${pesos.map(x => `<div title="${x.peso} kg"><i style="height:${Math.round(20 + 60 * (x.peso - Math.min(...pesos.map(p => +p.peso))) / Math.max(0.1, Math.max(...pesos.map(p => +p.peso)) - Math.min(...pesos.map(p => +p.peso))))}%"></i><small>${x.peso}</small></div>`).join('')}</div>` : ''}${plLista('medida', () => true, (a, b) => String(b.data).localeCompare(String(a.data)))}${plBtnNovo('medida', 'Registrar peso / medidas', JSON.stringify({ data: today() }))}`)}
-    ${plSec('🏃 Exercícios', plLista('exercicio', o => o.data >= plAdd(today(), -30), (a, b) => String(b.data).localeCompare(String(a.data))) + plBtnNovo('exercicio', 'Registrar exercício', JSON.stringify({ data: today() })))}
     ${plSec('🩺 Consultas', plLista('consulta', o => !o.data || o.data >= plAdd(today(), -60)) + plBtnNovo('consulta'))}`;
 }
 function monthDia(ds, acao) { return `<div class="month-nav"><button class="icon-btn" data-action="${acao}" data-d="-1">‹</button><b>${ds === today() ? 'Hoje' : fmtCurta(ds)}</b><button class="icon-btn" data-action="${acao}" data-d="1" ${ds >= today() ? 'disabled' : ''}>›</button></div>`; }
@@ -4188,6 +4374,7 @@ function eventosDoDia(ds) {
   for (const t of plTodos('tarefa')) if (t.data === ds && !t.feita) l.push({ hora: t.hora || '', t: t.texto, ic: '✅' });
   for (const a of atendDoDia(ds)) l.push({ hora: a.hora || '', t: `${a.servico || 'Atendimento'}: ${plGet(a.cliente)?.nome || ''}`, ic: '💼' });
   for (const c of plTodos('consulta')) if (c.data === ds) l.push({ hora: c.hora || '', t: c.quem, ic: '🩺' });
+  for (const t of treinosDoDia(ds)) l.push({ hora: '', t: t.nome, ic: '🏋️', feito: treinoProg(t, ds) >= 1 });
   for (const p of plTodos('prova')) if (p.data === ds && !p.feito) l.push({ hora: '', t: `${p.tipo || 'Prova'}: ${p.titulo}`, ic: '📚' });
   for (const d of plTodos('data')) if (plDataProx(d) === ds) l.push({ hora: '', t: d.nome, ic: '🎉' });
   return l.sort((a, b) => (a.hora || '99').localeCompare(b.hora || '99'));
@@ -4233,7 +4420,7 @@ function progressoDia(ds = today()) {
   const h = plTodos('habito').filter(x => habitoHoje(x, ds));
   const rots = ROT_MOMENTOS.map(([k]) => rotinaDe(k)).filter(r => r.itens.length);
   let tot = t.length + h.length + rots.reduce((s, r) => s + r.itens.length, 0) + 1;
-  let ok = t.filter(x => x.feita).length + h.filter(x => habitoFeito(x, ds)).length + rots.reduce((s, r) => s + ((r.feitos || {})[ds] || []).length, 0) + ((+plDia(ds).agua || 0) >= plCfg().agua ? 1 : 0);
+  let ok = t.filter(x => x.feita).length + h.filter(x => habitoFeito(x, ds)).length + rots.reduce((s, r) => s + ((r.feitos || {})[ds] || []).length, 0) + (aguaMlDia(plDia(ds)) >= aguaCfg().meta ? 1 : 0);
   return { ok, tot, p: tot ? ok / tot : 0 };
 }
 function renderPlHoje() {
@@ -4254,7 +4441,7 @@ function renderPlHoje() {
     ${plSec(`🌱 Hábitos pendentes${habs.length ? ` <small class="muted">${habs.length}</small>` : ''}`, habs.map(h => habitoLinha(h)).join('') || '<p class="muted small">Tudo feito por hoje 🎉</p>', '<button class="link" data-action="pl-ir" data-k="habitos">todos</button>')}
     <div class="grid2">
       <div class="card pl-mini" data-action="pl-ir" data-k="estudos" role="button"><small class="muted">📚 Estudado hoje</small><b>${fmtMin(estudoHoje())}</b>${PL.estudoIni ? '<small class="in">● estudando</small>' : ''}</div>
-      <div class="card pl-mini"><small class="muted">💧 Água</small><b>${+d.agua || 0}/${cfg.agua}</b><div class="chips"><button class="chip" data-action="pl-agua-mais" data-k="-1">−</button><button class="chip on" data-action="pl-agua-mais" data-k="1">＋ copo</button></div></div>
+      <div class="card pl-mini"><small class="muted">💧 Água</small><b>${mlTxt(aguaMlDia(d))}</b><small class="muted">de ${mlTxt(aguaCfg().meta)} · ${+d.agua || 0}/${aguaCfg().copos} copos</small><div class="chips"><button class="chip" data-action="pl-agua-mais" data-k="-1">−</button><button class="chip on" data-action="pl-agua-mais" data-k="1">＋ copo</button></div></div>
     </div>
     ${plSec('😊 Humor do dia', humorPicker(ds))}
     ${plSec('✅ Tarefas de hoje', plTodos('tarefa').filter(t => tarefaNa(t, 'hoje')).sort((a, b) => (b.prio || 0) - (a.prio || 0)).map(tarefaLinha).join('') || '<p class="muted small">Nenhuma tarefa para hoje.</p>', '<button class="link" data-action="pl-ir" data-k="tarefas">todas</button>')}`;
@@ -4269,9 +4456,9 @@ function renderPlStats() {
   const habs = plTodos('habito'); let hp = 0, hf = 0; for (const h of habs) for (const ds of dias) if (habitoHoje(h, ds)) { hp++; if (habitoFeito(h, ds)) hf++; }
   const dd = dias.map(ds => plGet('dia-' + ds)).filter(Boolean);
   const est = dias.reduce((s, ds) => s + estudoHoje(ds), 0);
-  const exs = plTodos('exercicio').filter(e => dias.includes(e.data));
+  const treinosFeitos = dias.reduce((s2, ds) => s2 + plTodos('treino').filter(t => ((t.feitos || {})[ds] || []).length).length, 0);
   const sono = dd.map(x => parseFloat(String(x.sono || '').replace(',', '.'))).filter(x => x > 0);
-  const agua = dd.map(x => +x.agua || 0).filter(x => x > 0);
+  const agua = dd.map(x => aguaMlDia(x)).filter(x => x > 0);
   const hum = dd.map(x => +x.humor || 0).filter(x => x > 0);
   const metas = plTodos('objetivo').filter(o => objProg(o) >= 1).length;
   const seqs = habs.map(h => [h, sequencia(h)]).sort((a, b) => b[1] - a[1]).slice(0, 5);
@@ -4281,8 +4468,8 @@ function renderPlStats() {
     ${plSec('Progresso por dia (últimos 14)', `<div class="pl-spark">${barras}</div>`)}
     <div class="grid2">
       ${box('📆', 'Dias produtivos', `${produtivos}/${n}`)}${box('🌱', 'Hábitos cumpridos', hp ? Math.round(hf / hp * 100) + '%' : '—', `${hf} de ${hp}`)}
-      ${box('📚', 'Horas estudadas', fmtMin(est))}${box('🏃', 'Exercícios', exs.length, fmtMin(exs.reduce((s, e) => s + (+e.min || 0), 0)))}
-      ${box('😴', 'Sono médio', sono.length ? media(sono).toFixed(1).replace('.', ',') + ' h' : '—')}${box('💧', 'Água média', agua.length ? media(agua).toFixed(1).replace('.', ',') + ' copos' : '—')}
+      ${box('📚', 'Horas estudadas', fmtMin(est))}${box('🏋️', 'Treinos feitos', treinosFeitos)}
+      ${box('😴', 'Sono médio', sono.length ? media(sono).toFixed(1).replace('.', ',') + ' h' : '—')}${box('💧', 'Água média', agua.length ? mlTxt(media(agua)) : '—')}
       ${box('😊', 'Humor médio', hum.length ? humEmoji(Math.round(media(hum))) + ' ' + media(hum).toFixed(1).replace('.', ',') : '—')}${box('🎯', 'Metas concluídas', metas)}
       ${box('✅', 'Tarefas feitas', tar.length)}
     </div>
@@ -4304,7 +4491,7 @@ function plAbrir(o) {
   if (PL_COLS[o.m]) return `data-action="pl-edit" data-col="${o.m}" data-id="${o.id}"`;
   return '';
 }
-const PL_NOMES = { atend: '💼 Atendimento', tarefa: '✅ Tarefa', habito: '🌱 Hábito', objetivo: '🎯 Objetivo', dia: '📔 Diário', ...Object.fromEntries(Object.entries(PL_COLS).map(([k, v]) => [k, v.nome])) };
+const PL_NOMES = { treino: '🏋️ Treino', atend: '💼 Atendimento', tarefa: '✅ Tarefa', habito: '🌱 Hábito', objetivo: '🎯 Objetivo', dia: '📔 Diário', ...Object.fromEntries(Object.entries(PL_COLS).map(([k, v]) => [k, v.nome])) };
 function plBuscaHTML() {
   const q = (PL.busca || '').trim().toLowerCase(); if (!q) return '';
   const l = Object.values(plDados().itens).filter(o => !['cfg', 'rotina', 'biblia', 'anticoncep'].includes(o.m)).filter(o => plTextoDe(o).toLowerCase().includes(q)).slice(0, 60);
@@ -4331,14 +4518,18 @@ function renderPlConfig() {
   const ordem = Array.isArray(c.modulos) ? [...c.modulos, ...PL_MODS.map(m => m[0]).filter(k => !c.modulos.includes(k))] : PL_MODS.map(m => m[0]);
   return `${plSec('🎨 Cor do Planner', `<div class="chips wrap">${PL_CORES.map(([v, n]) => `<button class="chip ${c.cor === v ? 'on' : ''}" data-action="pl-cfg" data-k="cor" data-v="${v}">${v ? `<i class="pl-cor" style="background:${v}"></i>` : ''}${n}</button>`).join('')}</div>`)}
     ${plSec('🔠 Tamanho da letra', `<div class="chips wrap">${[[0.92, 'Menor'], [1, 'Normal'], [1.1, 'Maior']].map(([v, n]) => `<button class="chip ${+c.fonte === v ? 'on' : ''}" data-action="pl-cfg" data-k="fonte" data-v="${v}">${n}</button>`).join('')}</div>`)}
-    ${plSec('💧 Meta de água', `<div class="chips wrap">${[6, 8, 10, 12].map(v => `<button class="chip ${c.agua === v ? 'on' : ''}" data-action="pl-cfg" data-k="agua" data-v="${v}">${v} copos</button>`).join('')}</div>`)}
+    ${(() => { const a = aguaCfg(); return plSec('💧 Meta de água', `<div class="grid2"><label class="field"><span>Meta por dia</span><input inputmode="decimal" value="${a.meta >= 1000 ? String(a.meta / 1000).replace('.', ',') + ' L' : a.meta + ' ml'}" placeholder="ex.: 2,5 L ou 2500 ml" data-input="pl-agua-meta"></label>
+      <label class="field"><span>Tamanho do seu copo</span><input inputmode="numeric" value="${a.copo} ml" placeholder="ex.: 300 ml" data-input="pl-agua-copo"></label></div>
+      <div class="chips wrap"><span class="muted small">Meta:</span>${[1500, 2000, 2500, 3000, 3500].map(v => `<button class="chip ${a.meta === v ? 'on' : ''}" data-action="pl-cfg" data-k="aguaMl" data-v="${v}">${mlTxt(v)}</button>`).join('')}</div>
+      <div class="chips wrap"><span class="muted small">Copo:</span>${[200, 250, 300, 350, 500].map(v => `<button class="chip ${a.copo === v ? 'on' : ''}" data-action="pl-cfg" data-k="copoMl" data-v="${v}">${v} ml</button>`).join('')}</div>
+      <p class="hint info">${mlTxt(a.meta)} por dia = <b>${a.copos} copos de ${a.copo} ml</b>.</p>`); })()}
     ${plSec('🧩 Módulos (mostrar e ordem)', ordem.map((k, i) => { const m = PL_MODS.find(x => x[0] === k); if (!m || k === 'config') return ''; return `<div class="row item"><input type="checkbox" data-input="pl-mod-vis" data-k="${k}" ${vis.includes(k) ? 'checked' : ''}><span class="row-main"><b>${m[1]} ${m[2]}</b></span><button class="icon-btn" data-action="pl-mod-mover" data-k="${k}" data-d="-1" ${i === 0 ? 'disabled' : ''}>↑</button><button class="icon-btn" data-action="pl-mod-mover" data-k="${k}" data-d="1">↓</button></div>`; }).join(''))}
     <p class="muted small">Seu Planner é só seu: fica neste aparelho e na sua cópia de segurança no Drive. ${OUTRO_NOME()} não vê nada daqui.</p>`;
 }
 const OUTRO_NOME = () => CFG.owner === 'Henrique' ? 'Paula' : 'Henrique';
 
 /* ---------- Tela principal ---------- */
-const PL_RENDER = { hoje: renderPlHoje, tarefas: renderPlTarefas, habitos: renderPlHabitos, rotinas: renderPlRotinas, agenda: renderPlAgenda, objetivos: renderPlObjetivos, estudos: renderPlEstudos, trabalho: renderPlAtend, casa: renderPlCasa, saude: renderPlSaude, autocuidado: renderPlAutocuidado, feminina: renderPlFeminina, espiritual: renderPlEspiritual, diario: renderPlDiario, humor: renderPlHumor, hobbies: renderPlHobbies, datas: renderPlDatas, stats: renderPlStats, busca: renderPlBusca, linha: renderPlLinha, config: renderPlConfig };
+const PL_RENDER = { hoje: renderPlHoje, academia: renderPlAcademia, tarefas: renderPlTarefas, habitos: renderPlHabitos, rotinas: renderPlRotinas, agenda: renderPlAgenda, objetivos: renderPlObjetivos, estudos: renderPlEstudos, trabalho: renderPlAtend, casa: renderPlCasa, saude: renderPlSaude, autocuidado: renderPlAutocuidado, feminina: renderPlFeminina, espiritual: renderPlEspiritual, diario: renderPlDiario, humor: renderPlHumor, hobbies: renderPlHobbies, datas: renderPlDatas, stats: renderPlStats, busca: renderPlBusca, linha: renderPlLinha, config: renderPlConfig };
 function renderPlanner() {
   const sub = PL_RENDER[plSub()] ? plSub() : 'hoje', mods = plModsVisiveis(), c = plCfg();
   const m = PL_MODS.find(x => x[0] === sub);
@@ -4369,6 +4560,10 @@ setInterval(plLembretes, 60000);
 /* ---------- Ações ---------- */
 const _portalActionPl = portalAction;
 portalAction = async function (a, d) {
+  if (F?.kind === 'ag' && typeof agDesenhar === 'function') {
+    if (a === 'ag-nth') { F.nth = +d.k; agDesenhar(); return true; }
+    if (a === 'f-chip' && d.g === 'repete') { F.repete = d.k; if (d.k === 'mensalDia' && !F.nth && okDate(F.data)) F.nth = nthPadrao(F.data); agDesenhar(); return true; }
+  }
   if (!a.startsWith('pl-')) return _portalActionPl(a, d);
   const rr = () => rerender();
   switch (a) {
@@ -4424,8 +4619,8 @@ portalAction = async function (a, d) {
     // dia
     case 'pl-dia-set': { const cur = plDia(d.ds)[d.k]; plDiaSet(d.ds, { [d.k]: String(cur) === String(d.v) ? '' : d.v }); rr(); return true; }
     case 'pl-dia-tog': { const l = new Set(plDia(d.ds)[d.k] || []); l.has(d.v) ? l.delete(d.v) : l.add(d.v); plDiaSet(d.ds, { [d.k]: [...l] }); rr(); return true; }
-    case 'pl-agua': { const cur = +plDia(d.ds).agua || 0; plDiaSet(d.ds, { agua: cur === +d.k ? +d.k - 1 : +d.k }); rr(); return true; }
-    case 'pl-agua-mais': { const cur = +plDia().agua || 0; plDiaSet(today(), { agua: Math.max(0, cur + +d.k) }); rr(); if (cur + +d.k === plCfg().agua) toast('💧 Meta de água batida!'); return true; }
+    case 'pl-agua': { const dd = plDia(d.ds), cur = +dd.agua || 0; plDiaSet(d.ds, { agua: cur === +d.k ? +d.k - 1 : +d.k, copo: +dd.copo || aguaCfg().copo }); rr(); return true; }
+    case 'pl-agua-mais': { const dd = plDia(), cur = +dd.agua || 0, copo = +dd.copo || aguaCfg().copo, n = Math.max(0, cur + +d.k); plDiaSet(today(), { agua: n, copo }); rr(); if (+d.k > 0 && n * copo >= aguaCfg().meta && cur * copo < aguaCfg().meta) toast('💧 Meta de água batida!'); return true; }
     case 'pl-saude-dia': PL.diaSaude = plAdd(PL.diaSaude || today(), +d.d); if (PL.diaSaude > today()) PL.diaSaude = today(); rr(); return true;
     case 'pl-fem-dia': PL.diaFem = plAdd(PL.diaFem || today(), +d.d); if (PL.diaFem > today()) PL.diaFem = today(); rr(); return true;
     case 'pl-diario-dia': PL.diaDiario = plAdd(PL.diaDiario || today(), +d.d); if (PL.diaDiario > today()) PL.diaDiario = today(); rr(); return true;
@@ -4467,6 +4662,20 @@ portalAction = async function (a, d) {
     case 'pl-cli-wpp': { const c = plGet(d.id); if (!c) return true; const prox = proximoAtend(c.id); const txt = prox ? msgAviso(prox.a, prox.ds) : `Olá, ${(c.contato || c.nome).split(' ')[0]}! `; window.open(waLink(c.tel, txt), '_blank', 'noopener'); return true; }
     case 'pl-avisado': { const a = plGet(d.id); if (a) { plSet({ ...a, avisos: { ...(a.avisos || {}), [d.ds]: 1 } }); rr(); } return true; }
     case 'pl-atend-pres': { const a = plGet(d.id); if (a) { const p = { ...(a.presenca || {}) }; p[d.ds] === d.k ? delete p[d.ds] : (p[d.ds] = d.k); plSet({ ...a, presenca: p }); rr(); } return true; }
+    case 'pl-acad-dia': PL.diaAcad = plAdd(PL.diaAcad || today(), +d.d); rr(); return true;
+    case 'pl-acad-restaurar': if (confirm('Adicionar de novo os treinos sugeridos? Os seus continuam lá.')) { plDel('acad-seed'); semearTreinos(); rr(); toast('Treinos sugeridos adicionados ✓'); } return true;
+    case 'pl-treino-edit': treinoForm(d.id || null); return true;
+    case 'pl-ex-edit': { treinoForm(d.t); const i = F.o.ex.findIndex(x => x.id === d.x); if (i >= 0) { F.direto = true; exForm(i); } return true; }
+    case 'pl-trf-dia': { const v = +d.k, l = new Set(F.o.dias || []); l.has(v) ? l.delete(v) : l.add(v); F.o.dias = [...l]; keepSheet(drawTreinoForm); return true; }
+    case 'pl-trf-ex': exForm(+d.i); return true;
+    case 'pl-trf-mover': { const i = +d.i, j = i + +d.d; [F.o.ex[i], F.o.ex[j]] = [F.o.ex[j], F.o.ex[i]]; keepSheet(drawTreinoForm); return true; }
+    case 'pl-trf-salvar': if (!F.o.nome.trim()) { toast('Dê um nome ao treino.'); return true; } plSet({ ...F.o }); closeSheet(); rr(); toast('Treino salvo ✓'); return true;
+    case 'pl-trf-del': if (confirm('Apagar este treino?')) { plDel(F.o.id); closeSheet(); rr(); } return true;
+    case 'pl-exf-tec': F.ex.x.tec = d.k; keepSheet(drawExForm); return true;
+    case 'pl-exf-voltar': if (F.direto) { closeSheet(); return true; } drawTreinoForm(); return true;
+    case 'pl-exf-ok': { const { x, i } = F.ex; if (!x.nome.trim()) { toast('Escreva o nome do exercício.'); return true; } const antigo = i >= 0 ? F.o.ex[i] : null; const nx = { ...x }; if (antigo) { nx.carga = antigo.carga; nx.hist = antigo.hist; registrarCarga(nx, x.carga); } else registrarCarga(nx, x.carga); if (i >= 0) F.o.ex[i] = nx; else F.o.ex.push(nx);
+      if (F.direto) { plSet({ ...F.o }); closeSheet(); rr(); toast('Exercício salvo ✓'); return true; } drawTreinoForm(); return true; }
+    case 'pl-exf-del': if (confirm('Remover o exercício do treino?')) { F.o.ex.splice(F.ex.i, 1); if (F.direto) { plSet({ ...F.o }); closeSheet(); rr(); return true; } drawTreinoForm(); } return true;
     case 'pl-hob-st': PL.hobSt = d.k; rr(); return true;
     // agenda
     case 'pl-ag-modo': PL.agModo = d.k; rr(); return true;
@@ -4476,7 +4685,7 @@ portalAction = async function (a, d) {
     case 'pl-clima': { const n = await plClima(true); if (!n) toast('Não consegui o clima. Libere a localização para o app.'); rr(); return true; }
     case 'pl-stat-dias': PL.statDias = +d.k; rr(); return true;
     case 'pl-tag': PL.busca = PL.busca === d.k ? '' : d.k; rr(); return true;
-    case 'pl-cfg': { const num = ['agua', 'fonte'].includes(d.k); plCfgSet({ [d.k]: num ? +d.v : d.v }); rr(); return true; }
+    case 'pl-cfg': { const num = ['agua', 'fonte', 'aguaMl', 'copoMl'].includes(d.k); plCfgSet({ [d.k]: num ? +d.v : d.v }); rr(); return true; }
     case 'pl-mod-mover': { const c = plCfg(); const o = Array.isArray(c.modulos) ? [...c.modulos, ...PL_MODS.map(m => m[0]).filter(k => !c.modulos.includes(k))] : PL_MODS.map(m => m[0]); const i = o.indexOf(d.k), j = i + +d.d; if (j < 0 || j >= o.length) return true; [o[i], o[j]] = [o[j], o[i]]; plCfgSet({ modulos: o }); rr(); return true; }
   }
   return false;
@@ -4493,6 +4702,7 @@ function openSheetHabito(h, id) {
     <div class="sheet-actions">${id ? '<button class="btn ghost danger" data-action="pl-hf-del">Apagar</button>' : ''}<button class="btn primary grow" data-action="pl-hf-salvar">Salvar</button></div>`);
 }
 function drawAulaKeep() { const sh = $('#sheet'), y = sh.scrollTop; drawAtendForm(); sh.scrollTop = y; }
+function keepSheet(fn) { const sh = $('#sheet'), y = sh.scrollTop; fn(); sh.scrollTop = y; }
 function plEstudoSomar(min, mat) {
   const ds = today(); plDiaSet(ds, { estudo: estudoHoje(ds) + min });
   plSet({ m: 'sessao', data: ds, min, materia: mat || '' });
@@ -4509,6 +4719,10 @@ portalInput = async function (k, el) {
     case 'pl-rot': { const r = rotinaDe(d.k), ds = today(); const f = new Set((r.feitos || {})[ds] || []); el.checked ? f.add(+d.i) : f.delete(+d.i); const feitos = { [ds]: [...f] }; plSet({ ...r, feitos }); if (f.size === r.itens.length) toast('Rotina completa ✨'); rerender(); return true; }
     case 'pl-tf-ck': if (!F?.o) return true; F.o.check[+d.i].ok = el.checked; drawTarefaForm(); return true;
     case 'pl-of-et': if (!F?.o) return true; F.o.etapas[+d.i].ok = el.checked; drawObjForm(); return true;
+    case 'pl-acad-feito': { const t = plGet(d.t); if (!t) return true; const f = new Set((t.feitos || {})[d.ds] || []); el.checked ? f.add(d.x) : f.delete(d.x); const feitos = { ...(t.feitos || {}), [d.ds]: [...f] }; const lim = plAdd(today(), -400); for (const k in feitos) if (k < lim) delete feitos[k]; const nt = plSet({ ...t, feitos }); if (treinoProg(nt, d.ds) >= 1 && el.checked) toast('Treino concluído 💪'); rerender(); return true; }
+    case 'pl-acad-carga': { const t = plGet(d.t); if (!t) return true; const v = el.value.replace(',', '.').replace(/[^\d.]/g, '').slice(0, 6); const ex = t.ex.map(x => x.id === d.x ? (() => { const n = { ...x }; registrarCarga(n, v); return n; })() : x); plSet({ ...t, ex }); toast(v ? `Carga ${v} kg salva ✓` : 'Carga apagada'); return true; }
+    case 'pl-agua-meta': { const t = el.value.toLowerCase().replace(',', '.'); const n = parseFloat(t); if (!(n > 0)) { toast('Digite a meta, ex.: 2,5 L ou 2500 ml'); return true; } const ml = /ml/.test(t) || n > 20 ? Math.round(n) : Math.round(n * 1000); if (ml < 250 || ml > 8000) { toast('Meta fora do normal (entre 0,25 e 8 L).'); return true; } if (ml === aguaCfg().meta) return true; plCfgSet({ aguaMl: ml }); setTimeout(rerender, 0); toast(`Meta: ${mlTxt(ml)} por dia ✓`); return true; }
+    case 'pl-agua-copo': { const n = Math.round(parseFloat(el.value.replace(',', '.'))); if (!(n >= 50 && n <= 2000)) { toast('Tamanho do copo entre 50 e 2000 ml.'); return true; } if (n === aguaCfg().copo) return true; plCfgSet({ copoMl: n }); setTimeout(rerender, 0); toast(`Copo de ${n} ml ✓`); return true; }
     case 'pl-dia-ck': plDiaSet(d.ds, { [d.k]: el.checked }); rerender(); return true;
     case 'pl-biblia': { const p = planoBiblico(); plSet({ ...p, lidas: [...new Set([...p.lidas, +d.i])] }); toast('Leitura feita ✓'); rerender(); return true; }
     case 'pl-mod-vis': { const c = plCfg(); const ocultos = new Set(c.ocultos || (CFG.owner === 'Paula' ? [] : ['feminina'])); el.checked ? ocultos.delete(d.k) : ocultos.add(d.k); plCfgSet({ ocultos: [...ocultos] }); rerender(); return true; }
@@ -4524,6 +4738,8 @@ function plDigitar(k, el) {
   if (k === 'pl-tf') { if (!F?.o) return true; F.o[d.k] = el.value; return true; }
   if (k === 'pl-hf') { if (!F?.o) return true; F.o[d.k] = el.value; return true; }
   if (k === 'pl-af') { if (!F?.o) return true; F.o[d.k] = el.value; return true; }
+  if (k === 'pl-trf') { if (!F?.o) return true; F.o[d.k] = el.value; return true; }
+  if (k === 'pl-exf') { if (!F?.ex) return true; F.ex.x[d.k] = el.value; return true; }
   if (k === 'pl-of') { if (!F?.o) return true; F.o[d.k] = el.value; return true; }
   if (k === 'pl-dia') { clearTimeout(PL.timer); const v = el.value; PL.timer = setTimeout(() => plDiaSet(d.ds, { [d.k]: v.slice(0, 5000) }), 500); return true; }
   if (k === 'pl-busca') { PL.busca = el.value; const r = $('#pl-busca-res'); if (r) r.innerHTML = plBuscaHTML(); return true; }
