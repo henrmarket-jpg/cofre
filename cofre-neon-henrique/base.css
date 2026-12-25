@@ -459,3 +459,9 @@ a.card,a.card *{text-decoration:none;color:inherit}
 .planner .seg{display:flex;flex-wrap:nowrap}.planner .seg>button{flex:1;min-width:0}
 .pl-aviso{display:flex;flex-direction:column;gap:6px;border:1px solid var(--pl);margin-bottom:10px}
 .chip.wpp{background:#25d366;color:#fff;border-color:#25d366}
+.row.acad-ex .acad-kg{flex:0 0 auto;width:auto;display:flex;flex-direction:column;align-items:center}
+.row.acad-ex .acad-kg input{width:60px!important;min-width:0;flex:0 0 auto;padding:8px 4px;margin:0}
+.row.acad-ex .row-main{flex:1 1 0;min-width:0}
+.row.acad-ex .row-main small{display:block}
+.row.acad-ex .row-main b{white-space:normal}
+.row.acad-ex .acad-kg input{background:var(--surface2)!important;color:inherit!important;border:1px solid var(--line)!important;border-radius:10px;text-align:center;font-weight:700}
